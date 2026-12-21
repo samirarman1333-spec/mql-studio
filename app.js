@@ -38,6 +38,7 @@ const state = {
 };
 let apiKey = '';
 let busy = false;
+let usedModel = '';
 
 /* ----------------------------- storage ---------------------------- */
 
@@ -126,6 +127,8 @@ const els = {
 };
 
 /* --------------------------- sidebar ------------------------------ */
+
+els.sendStatus = document.getElementById('sendStatus');
 
 function renderSidebar() {
   els.convList.innerHTML = '';
@@ -269,14 +272,14 @@ function messageEl(m, idx) {
   row.className = 'msg ' + (m.role === 'user' ? 'user' : 'assistant');
   const who = document.createElement('div');
   who.className = 'who';
-  who.textContent = m.role === 'user' ? 'Order' : m.role === 'error' ? 'Error' : 'MQL Studio';
+  who.textContent = m.role === 'user' ? 'Order' : m.role === 'error' ? 'Error · خطأ' : 'MQL Studio';
   row.appendChild(who);
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
   if (m.role === 'user') {
     bubble.textContent = m.content;
   } else if (m.role === 'error') {
-    bubble.innerHTML = renderErrorBlock(m.content, idx);
+    bubble.innerHTML = renderErrorBlock(m, idx);
   } else {
     bubble.innerHTML = renderRich(m.content);
   }
@@ -284,9 +287,15 @@ function messageEl(m, idx) {
   return row;
 }
 
-function renderErrorBlock(text, idx) {
-  return '<div class="err"><b>Could not get an answer.</b><br>' + escapeHtml(text) +
-    '<br><br><button class="code-btn" data-act="retry" data-idx="' + idx + '">Try again</button></div>';
+function renderErrorBlock(m, idx) {
+  const en = m.en || m.content || 'Something went wrong.';
+  const ar = m.ar || '';
+  const raw = m.content || '';
+  return '<div class="err">' +
+    '<div class="err-line"><b>Could not get an answer.</b> ' + escapeHtml(en) + '</div>' +
+    (ar ? '<div class="err-line ar" dir="rtl" lang="ar">' + escapeHtml(ar) + '</div>' : '') +
+    (raw && raw !== en ? '<details class="err-raw"><summary>Technical details</summary><pre>' + escapeHtml(raw) + '</pre></details>' : '') +
+    '<button class="code-btn" data-act="retry" data-idx="' + idx + '">Try again</button></div>';
 }
 
 /* ------------------------ markdown-lite --------------------------- */
@@ -548,140 +557,318 @@ async function apiError(res) {
   return err;
 }
 
-function friendlyError(err) {
-  const detail = (err && (err.apiMessage || err.message)) || String(err);
-  const raw = err && err.raw ? ' Raw reply: ' + String(err.raw).slice(0, 500) : '';
-  const status = err && err.httpStatus;
-  const model = state.settings.model || 'the selected model';
-
-  if (!err || !err.fromApi) {
-    if (err && err.userFacing) return detail;
-    return 'Network request failed, so the browser never reached Google. Check the connection (or an ad-blocker / proxy blocking generativelanguage.googleapis.com) and try again. Detail: ' + detail;
-  }
-  if (status === 400 && /API key not valid|API_KEY_INVALID/i.test(detail)) {
-    return 'Google rejected the API key (400 ' + detail + '). Copy the key again from aistudio.google.com/apikey and save it in Settings.' + raw;
-  }
-  if (status === 400) {
-    return 'Google rejected the request (400 ' + detail + '). Usually this means the key is malformed or the model name is not valid for this API version.' + raw;
-  }
-  if (status === 401) {
-    return 'Google did not accept the key (401 ' + detail + '). Save a fresh key in Settings.' + raw;
-  }
-  if (status === 403) {
-    return 'This key is not allowed to use the Gemini API (403 ' + detail + '). Check that the Gemini API is enabled for the key\'s project.' + raw;
-  }
-  if (status === 404) {
-    return 'Model "' + model + '" is not available to this key (404 ' + detail + '). Open Settings, refresh the model list and pick another model.' + raw;
-  }
-  if (status === 429) {
-    return 'Quota exceeded (429 ' + detail + '). The free tier has per-minute and per-day limits; wait a minute and try again, or use a key with billing enabled.' + raw;
-  }
-  if (status >= 500) {
-    return 'Google\'s API is having trouble right now (' + status + ' ' + detail + '). Nothing is wrong with your setup; try again in a moment.' + raw;
-  }
-  return 'Gemini returned an error (' + status + ' ' + detail + ').' + raw;
-}
-
-function userError(message) {
+function userError(message, arabic) {
   const e = new Error(message);
   e.userFacing = true;
+  e.arabic = arabic || '';
   return e;
+}
+
+function modelLabel() {
+  return state.settings.model || 'the selected model';
+}
+
+/* Every failure becomes {en, ar, raw}: one plain sentence, what to do
+   about it, and the technical text kept apart for the details toggle. */
+function explain(err) {
+  const detail = (err && (err.apiMessage || err.message)) || String(err);
+  const raw = (err && err.raw) ? String(err.raw).slice(0, 4000)
+    : (err && err.stack ? String(err.stack).slice(0, 2000) : '');
+  const status = err && err.httpStatus;
+  const model = modelLabel();
+  const blob = detail + ' ' + raw;
+
+  if (err && err.userFacing) {
+    return { en: detail, ar: err.arabic || 'تعذر إكمال الطلب. حاول مرة أخرى.', raw: raw || detail };
+  }
+  if (!err || !err.fromApi) {
+    return {
+      en: 'The browser could not reach Google, so the request never left your computer. Check the internet connection and try again. If an ad-blocker or VPN is on, turn it off for this page.',
+      ar: 'المتصفح لم يستطع الوصول إلى جوجل، فالطلب لم يُرسل أصلاً. تأكد من اتصال الإنترنت وحاول مرة أخرى، وإذا كان مانع الإعلانات أو الـ VPN شغالاً فأوقفه لهذه الصفحة.',
+      raw: 'Network error: ' + detail + (raw ? '\n\n' + raw : '')
+    };
+  }
+  if (status === 400 && /API key not valid|API_KEY_INVALID|API key expired/i.test(blob)) {
+    return {
+      en: 'Google says the API key is not valid. Copy a fresh key from aistudio.google.com/apikey, open Settings, paste it and press "Save key & load models".',
+      ar: 'جوجل يقول إن مفتاح API غير صالح. انسخ مفتاحاً جديداً من aistudio.google.com/apikey، ثم افتح الإعدادات والصقه واضغط "Save key & load models".',
+      raw: 'HTTP 400\n' + (raw || detail)
+    };
+  }
+  if (status === 403 || /SERVICE_DISABLED|PERMISSION_DENIED/i.test(blob)) {
+    return {
+      en: 'This key is not allowed to use the Gemini API. In Google Cloud, open the key\'s project, enable "Generative Language API", then try again.',
+      ar: 'هذا المفتاح غير مسموح له باستخدام Gemini API. في Google Cloud افتح مشروع المفتاح وفعّل "Generative Language API" ثم حاول مرة أخرى.',
+      raw: 'HTTP ' + status + '\n' + (raw || detail)
+    };
+  }
+  if (status === 404) {
+    return {
+      en: 'Google does not offer the model "' + model + '" to this key. Open Settings, press "Refresh model list" and pick a model from the list.',
+      ar: 'جوجل لا يوفّر الموديل "' + model + '" لهذا المفتاح. افتح الإعدادات واضغط "Refresh model list" واختر موديلاً من القائمة.',
+      raw: 'HTTP 404\n' + (raw || detail)
+    };
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED/i.test(blob)) {
+    return {
+      en: 'You have hit Google\'s rate limit for this key. Wait a minute, then send again. If it keeps happening, the free daily quota is finished for today.',
+      ar: 'وصلت إلى حد الاستخدام المسموح لهذا المفتاح في جوجل. انتظر دقيقة ثم أرسل مرة أخرى، وإذا تكرر ذلك فحصة اليوم المجانية انتهت.',
+      raw: 'HTTP ' + status + '\n' + (raw || detail)
+    };
+  }
+  if (status === 400 && /too long|exceeds the maximum|token count|request payload/i.test(blob)) {
+    return {
+      en: 'The order is too long for this model. Send only the part you want converted, or split the file into two messages.',
+      ar: 'الطلب أطول من المسموح لهذا الموديل. أرسل الجزء المطلوب تحويله فقط، أو قسّم الملف على رسالتين.',
+      raw: 'HTTP 400\n' + (raw || detail)
+    };
+  }
+  if (status === 400) {
+    return {
+      en: 'Google refused the request. Open Settings, refresh the model list and pick another model, then try again.',
+      ar: 'جوجل رفض الطلب. افتح الإعدادات وحدّث قائمة الموديلات واختر موديلاً آخر ثم حاول مرة أخرى.',
+      raw: 'HTTP 400\n' + (raw || detail)
+    };
+  }
+  if (status === 401) {
+    return {
+      en: 'Google did not accept the key. Save a fresh key in Settings and try again.',
+      ar: 'جوجل لم يقبل المفتاح. احفظ مفتاحاً جديداً في الإعدادات ثم حاول مرة أخرى.',
+      raw: 'HTTP 401\n' + (raw || detail)
+    };
+  }
+  if (status >= 500) {
+    return {
+      en: 'Google\'s servers are having trouble right now. Nothing is wrong with your setup; wait a moment and send again.',
+      ar: 'خوادم جوجل تواجه مشكلة الآن. لا شيء خطأ في إعداداتك؛ انتظر قليلاً ثم أرسل مرة أخرى.',
+      raw: 'HTTP ' + status + '\n' + (raw || detail)
+    };
+  }
+  return {
+    en: 'Google returned an error. The technical text is under "Technical details".',
+    ar: 'أعاد جوجل خطأ. النص التقني موجود تحت "Technical details".',
+    raw: (status ? 'HTTP ' + status + '\n' : '') + (raw || detail)
+  };
+}
+
+function friendlyError(err) {
+  return explain(err).en;
 }
 
 /* --------------------------- gemini call -------------------------- */
 
-function extractText(payload) {
+function scoreModel(n) {
+  let s = 0;
+  const v = parseFloat((String(n).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
+  s += v * 100;
+  if (/flash/.test(n)) s += 60;
+  if (/pro/.test(n)) s += 20;
+  if (/lite/.test(n)) s -= 40;
+  if (/exp|preview|thinking|tts|image|audio|live/.test(n)) s -= 90;
+  if (/latest/.test(n)) s += 10;
+  return s;
+}
+
+/* The model the key returned first, then the best of the rest. */
+function candidateModels() {
+  const listed = (state.settings.models || []).map(m => m.name).filter(Boolean);
+  const out = [];
+  if (state.settings.model) out.push(state.settings.model);
+  const ranked = listed.slice().sort((a, b) => scoreModel(b) - scoreModel(a));
+  for (const n of ranked) if (out.indexOf(n) < 0) out.push(n);
+  return out.slice(0, 4);
+}
+
+function textFromPayload(payload) {
   if (!payload || !Array.isArray(payload.candidates)) return '';
   let out = '';
   for (const cand of payload.candidates) {
     const parts = cand && cand.content && cand.content.parts;
     if (Array.isArray(parts)) {
-      for (const p of parts) if (typeof p.text === 'string') out += p.text;
+      for (const p of parts) if (typeof p.text === 'string' && p.thought !== true) out += p.text;
     }
   }
   return out;
 }
 
-async function callGemini(conv, onDelta) {
-  if (!apiKey) throw userError('No API key saved. Open Settings and paste your Gemini API key.');
-  if (!state.settings.model) throw userError('No model selected. Open Settings, save your key and choose a model.');
+function isModelProblem(err) {
+  if (!err || !err.fromApi) return false;
+  const blob = (err.apiMessage || '') + ' ' + (err.raw || '');
+  if (err.httpStatus === 404) return true;
+  if (err.httpStatus === 400 && /model/i.test(blob) && /not found|not supported|does not support|invalid model|unavailable/i.test(blob)) return true;
+  return false;
+}
 
-  const contents = conv.messages
-    .filter(m => m.role === 'user' || m.role === 'assistant')
-    .filter(m => m.content && m.content.trim())
-    .map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
-  if (!contents.length) throw userError('Nothing to send yet.');
-
+async function oneRequest(model, contents, onDelta) {
   const body = {
     systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
     contents,
-    generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 8192 }
+    generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 32768 }
   };
-  const url = API_ROOT + '/models/' + encodeURIComponent(state.settings.model) +
+  const url = API_ROOT + '/models/' + encodeURIComponent(model) +
     ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(apiKey);
+
+  const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+  const killer = ctrl ? setTimeout(() => ctrl.abort(), 300000) : null;
 
   let res;
   try {
     res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: ctrl ? ctrl.signal : undefined
     });
   } catch (e) {
-    throw e; // network failure - friendlyError handles it
+    if (killer) clearTimeout(killer);
+    if (e && e.name === 'AbortError') {
+      throw userError('Google did not answer within five minutes, so the request was stopped. Try again; if it repeats, send a shorter order.',
+        'جوجل لم يرد خلال خمس دقائق فأُوقف الطلب. حاول مرة أخرى، وإذا تكرر ذلك أرسل طلباً أقصر.');
+    }
+    throw e;
   }
-  if (!res.ok) throw await apiError(res);
 
-  const ctype = res.headers.get('content-type') || '';
+  let finish = '';
+  let blocked = '';
+  let sawChunk = false;
   let full = '';
 
-  if (res.body && typeof res.body.getReader === 'function' && /event-stream/.test(ctype)) {
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let blocked = '';
-    while (true) {
-      const step = await reader.read();
-      if (step.done) break;
-      buffer += decoder.decode(step.value, { stream: true });
-      let nl;
-      while ((nl = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, nl).trim();
-        buffer = buffer.slice(nl + 1);
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
-        let json;
-        try { json = JSON.parse(payload); } catch (e) { continue; }
-        if (json.promptFeedback && json.promptFeedback.blockReason) {
-          blocked = json.promptFeedback.blockReason;
+  const handle = payload => {
+    if (payload && payload.error) {
+      const pe = new Error((payload.error.status ? payload.error.status + ': ' : '') + (payload.error.message || 'error'));
+      pe.fromApi = true;
+      pe.httpStatus = payload.error.code || 0;
+      pe.apiStatus = payload.error.status || '';
+      pe.apiMessage = payload.error.message || '';
+      pe.raw = JSON.stringify(payload.error);
+      throw pe;
+    }
+    if (payload && payload.promptFeedback && payload.promptFeedback.blockReason) {
+      blocked = payload.promptFeedback.blockReason;
+    }
+    const cand = payload && payload.candidates && payload.candidates[0];
+    if (cand && cand.finishReason) finish = cand.finishReason;
+    const piece = textFromPayload(payload);
+    if (piece) { full += piece; onDelta(full); }
+  };
+
+  try {
+    if (!res.ok) {
+      const err = await apiError(res);
+      err.model = model;
+      throw err;
+    }
+    const ctype = res.headers.get('content-type') || '';
+    if (res.body && typeof res.body.getReader === 'function' && /event-stream/.test(ctype)) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const step = await reader.read();
+        if (step.done) break;
+        sawChunk = true;
+        buffer += decoder.decode(step.value, { stream: true });
+        let nl;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (!line || line.charAt(0) === ':') continue;
+          if (line.indexOf('data:') !== 0) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          let json;
+          try { json = JSON.parse(payload); } catch (e) { continue; }
+          handle(json);
         }
-        const piece = extractText(json);
-        if (piece) { full += piece; onDelta(full); }
       }
+    } else {
+      let json;
+      try { json = await res.json(); } catch (e) {
+        throw userError('Google replied with something that is not a JSON answer, so nothing could be read. Try again.',
+          'رد جوجل بشيء ليس إجابة JSON فلم نستطع قراءته. حاول مرة أخرى.');
+      }
+      handle(json);
     }
-    if (!full.trim() && blocked) {
-      throw userError('Google blocked this request (' + blocked + '). Rephrase the order without anything that looks like harmful content.');
-    }
-  } else {
-    let json;
-    try { json = await res.json(); } catch (e) { throw userError('Google replied with something that is not JSON.'); }
-    if (json.promptFeedback && json.promptFeedback.blockReason) {
-      throw userError('Google blocked this request (' + json.promptFeedback.blockReason + ').');
-    }
-    full = extractText(json);
-    if (full) onDelta(full);
-    if (!full.trim()) {
-      const cand = (json.candidates && json.candidates[0]) || {};
-      const reason = cand.finishReason || 'no text returned';
-      throw userError('Google returned an empty answer (' + reason + '). Try again, or switch to another model in Settings.');
-    }
+  } finally {
+    if (killer) clearTimeout(killer);
   }
 
   if (!full.trim()) {
-    throw userError('Google returned an empty answer. Try again, or switch to another model in Settings.');
+    if (blocked) {
+      throw userError('Google blocked this order (' + blocked + '). Rephrase it without anything that looks like harmful content.',
+        'جوجل حجب هذا الطلب (' + blocked + '). أعد صياغته بدون أي محتوى يبدو ضاراً.');
+    }
+    if (finish === 'MAX_TOKENS') {
+      throw userError('Google stopped before writing any code: the order used up the whole answer budget. Send a shorter order, or pick a bigger model in Settings.',
+        'جوجل توقف قبل كتابة أي كود لأن الطلب استهلك كل مساحة الإجابة. أرسل طلباً أقصر أو اختر موديلاً أكبر من الإعدادات.');
+    }
+    if (finish === 'SAFETY' || finish === 'PROHIBITED_CONTENT' || finish === 'RECITATION') {
+      throw userError('Google refused to answer this order (' + finish + '). Rephrase it and try again.',
+        'جوجل رفض الإجابة على هذا الطلب (' + finish + '). أعد صياغته وحاول مرة أخرى.');
+    }
+    if (!sawChunk) {
+      throw userError('Google accepted the request but sent nothing back, which usually means the connection dropped. Send again.',
+        'جوجل قبل الطلب لكنه لم يرسل شيئاً، وهذا يعني عادةً أن الاتصال انقطع. أرسل مرة أخرى.');
+    }
+    throw userError('Google finished without any text' + (finish ? ' (' + finish + ')' : '') + '. Try again, or pick another model in Settings.',
+      'جوجل انتهى بدون أي نص' + (finish ? ' (' + finish + ')' : '') + '. حاول مرة أخرى أو اختر موديلاً آخر من الإعدادات.');
+  }
+  if (finish === 'MAX_TOKENS') {
+    full += '\n\n---\n**This answer was cut off: it reached the model\'s output limit.** Send "continue" to get the rest, or pick a bigger model in Settings.\n\n**تم قطع الإجابة لأنها وصلت إلى حد المخرجات.** أرسل "continue" لبقية الكود، أو اختر موديلاً أكبر من الإعدادات.';
   }
   return full;
+}
+
+async function callGemini(conv, onDelta) {
+  if (!apiKey) {
+    throw userError('No API key saved. Open Settings, paste your Gemini key and press "Save key & load models".',
+      'لا يوجد مفتاح API محفوظ. افتح الإعدادات والصق مفتاح Gemini ثم اضغط "Save key & load models".');
+  }
+  if (!state.settings.model) {
+    throw userError('No model chosen yet. Open Settings and press "Refresh model list", then pick a model.',
+      'لم يتم اختيار موديل بعد. افتح الإعدادات واضغط "Refresh model list" ثم اختر موديلاً.');
+  }
+
+  const contents = conv.messages
+    .filter(m => m.role === 'user' || m.role === 'assistant')
+    .filter(m => m.content && m.content.trim())
+    .map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+  if (!contents.length) {
+    throw userError('There is nothing to send yet.', 'لا يوجد شيء لإرساله بعد.');
+  }
+
+  const models = candidateModels();
+  if (!models.length) {
+    throw userError('The model list is empty. Open Settings and press "Refresh model list".',
+      'قائمة الموديلات فارغة. افتح الإعدادات واضغط "Refresh model list".');
+  }
+
+  let lastErr = null;
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    if (i > 0) {
+      setSendStatus('warn',
+        'The model "' + models[0] + '" did not work for this key. Trying "' + model + '" instead…',
+        'الموديل "' + models[0] + '" لم يعمل مع هذا المفتاح. أجرّب "' + model + '" بدلاً منه…');
+      onDelta('');
+    }
+    try {
+      const text = await oneRequest(model, contents, onDelta);
+      usedModel = model;
+      if (state.settings.model !== model) {
+        state.settings.model = model;
+        saveAll();
+        renderModelSelect();
+        refreshKeyState();
+      }
+      return text;
+    } catch (err) {
+      lastErr = err;
+      onDelta('');
+      if (!isModelProblem(err) || i === models.length - 1) throw err;
+    }
+  }
+  throw lastErr;
 }
 
 /* ---------------------------- sending ----------------------------- */
@@ -692,17 +879,72 @@ function titleFrom(text) {
   return (clean.length > 52 ? clean.slice(0, 52).replace(/\s+\S*$/, '') + '…' : clean) || 'New order';
 }
 
+function setSendStatus(kind, en, ar) {
+  const el = els.sendStatus;
+  if (!el) return;
+  if (!en) { el.hidden = true; el.innerHTML = ''; el.className = 'send-status'; return; }
+  el.hidden = false;
+  el.className = 'send-status ' + (kind || 'info');
+  el.innerHTML = '<div class="ss-en">' + escapeHtml(en) + '</div>' +
+    (ar ? '<div class="ss-ar" dir="rtl" lang="ar">' + escapeHtml(ar) + '</div>' : '');
+}
+
+function updateCharCount() {
+  const el = document.getElementById('charCount');
+  if (!el) return;
+  const n = els.input.value.length;
+  if (n < 2000) { el.hidden = true; el.textContent = ''; return; }
+  el.hidden = false;
+  el.textContent = n.toLocaleString() + ' characters ready to send · ' + n.toLocaleString() + ' حرف جاهز للإرسال';
+}
+
 async function send() {
-  if (busy) return;
+  if (busy) {
+    setSendStatus('warn', 'Still waiting for the previous answer. Give it a moment.',
+      'ما زلت أنتظر الرد السابق. انتظر لحظة.');
+    return;
+  }
   const text = els.input.value.trim();
-  if (!text) return;
+  if (!text) {
+    setSendStatus('warn', 'Type or paste the order first, then press Send.',
+      'اكتب الطلب أو الصقه أولاً ثم اضغط إرسال.');
+    els.input.focus();
+    return;
+  }
   const conv = activeConv();
-  if (!conv) return;
+  if (!conv) {
+    setSendStatus('bad', 'No conversation is open. Press "+ New order" and try again.',
+      'لا توجد محادثة مفتوحة. اضغط "+ New order" وحاول مرة أخرى.');
+    return;
+  }
+  if (!apiKey) {
+    setSendStatus('bad', 'No API key saved, so nothing can be sent. Open Settings (bottom left), paste your Gemini key and press "Save key & load models".',
+      'لا يوجد مفتاح API محفوظ فلا يمكن الإرسال. افتح الإعدادات (أسفل اليسار) والصق مفتاح Gemini ثم اضغط "Save key & load models".');
+    openSettings();
+    return;
+  }
+  if (!state.settings.model) {
+    setSendStatus('info', 'No model chosen yet, so I am loading the model list from Google first…',
+      'لم يتم اختيار موديل بعد، لذا أحمّل قائمة الموديلات من جوجل أولاً…');
+    const ok = await loadModels(false);
+    if (!ok || !state.settings.model) {
+      setSendStatus('bad', 'Google did not give a usable model for this key, so nothing was sent. Open Settings and press "Refresh model list".',
+        'جوجل لم يعطِ موديلاً صالحاً لهذا المفتاح فلم يُرسل شيء. افتح الإعدادات واضغط "Refresh model list".');
+      return;
+    }
+  }
+  if (text.length > 900000) {
+    setSendStatus('bad', 'This order is ' + text.length.toLocaleString() + ' characters, which is more than one request can carry. Nothing was sent. Split it into two messages.',
+      'هذا الطلب ' + text.length.toLocaleString() + ' حرفاً، وهو أكثر من أن تحمله رسالة واحدة. لم يُرسل شيء. قسّمه على رسالتين.');
+    return;
+  }
+
   conv.messages.push({ role: 'user', content: text, ts: Date.now() });
   if (!conv.title || conv.title === 'New order') conv.title = titleFrom(text);
   conv.updatedAt = Date.now();
   els.input.value = '';
   autoGrow();
+  updateCharCount();
   saveAll();
   renderSidebar();
   renderMessages();
@@ -712,34 +954,57 @@ async function send() {
 async function runTurn(conv) {
   busy = true;
   els.sendBtn.disabled = true;
-  const placeholder = { role: 'assistant', content: '', ts: Date.now(), pending: true };
-  conv.messages.push(placeholder);
-  renderMessages();
-  scrollDown();
-
-  let lastPaint = 0;
-  const paint = txt => {
-    placeholder.content = txt;
-    const now = Date.now();
-    if (now - lastPaint > 110) { lastPaint = now; paintLast(txt, true); }
-  };
+  els.sendBtn.textContent = 'Sending…';
+  const started = Date.now();
+  const modelNow = state.settings.model || 'model';
+  let placeholder = null;
+  let tick = null;
+  const stopTick = () => { if (tick) { clearInterval(tick); tick = null; } };
+  tick = setInterval(() => {
+    const secs = Math.round((Date.now() - started) / 1000);
+    setSendStatus('info',
+      'Waiting for Google (' + modelNow + '), ' + secs + 's so far. A long order can take a minute.',
+      'في انتظار جوجل (' + modelNow + ')، مرت ' + secs + ' ثانية. الطلب الطويل قد يستغرق دقيقة.');
+  }, 1000);
 
   try {
+    placeholder = { role: 'assistant', content: '', ts: Date.now(), pending: true };
+    conv.messages.push(placeholder);
+    renderMessages();
+    scrollDown();
+    const paint = txt => {
+      if (!placeholder) return;
+      placeholder.content = txt;
+      paintLast(txt, true);
+    };
     const answer = await callGemini(conv, paint);
     placeholder.content = answer;
     delete placeholder.pending;
     conv.updatedAt = Date.now();
     saveAll();
+    const secs = Math.max(1, Math.round((Date.now() - started) / 1000));
+    const used = usedModel || state.settings.model;
+    setSendStatus('ok',
+      'Answer received from ' + used + ' in ' + secs + 's.',
+      'تم استلام الرد من ' + used + ' خلال ' + secs + ' ثانية.');
   } catch (err) {
-    conv.messages = conv.messages.filter(m => m !== placeholder);
-    conv.messages.push({ role: 'error', content: friendlyError(err), ts: Date.now() });
+    const info = explain(err);
+    if (placeholder) conv.messages = conv.messages.filter(m => m !== placeholder);
+    conv.messages.push({ role: 'error', content: info.raw || info.en, en: info.en, ar: info.ar, ts: Date.now() });
     saveAll();
-    toast('Request failed — the reason is in the conversation.');
+    setSendStatus('bad', info.en, info.ar);
   } finally {
+    stopTick();
     busy = false;
     els.sendBtn.disabled = false;
-    renderMessages();
-    scrollDown();
+    els.sendBtn.textContent = 'Send';
+    try {
+      renderMessages();
+      scrollDown();
+    } catch (e) {
+      setSendStatus('bad', 'The page could not redraw the conversation: ' + (e && e.message ? e.message : e),
+        'لم تستطع الصفحة إعادة رسم المحادثة: ' + (e && e.message ? e.message : e));
+    }
     els.input.focus();
   }
 }
@@ -923,6 +1188,7 @@ document.addEventListener('DOMContentLoaded', () => {
   els.composer.addEventListener('submit', ev => { ev.preventDefault(); send(); });
 
   els.input.addEventListener('input', autoGrow);
+  els.input.addEventListener('input', updateCharCount);
   els.input.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
@@ -965,5 +1231,38 @@ document.addEventListener('DOMContentLoaded', () => {
     if (ev.key === 'Escape' && !els.overlay.hidden) closeSettings();
   });
 
+
+  window.addEventListener('error', ev => {
+    const msg = (ev && ev.message) ? ev.message : 'unknown error';
+    setSendStatus('bad',
+      'The page hit a JavaScript error: ' + msg + '. Reload the page (Ctrl+Shift+R / pull down to refresh).',
+      'حدث خطأ في الصفحة: ' + msg + '. أعد تحميل الصفحة.');
+  });
+
+  window.addEventListener('unhandledrejection', ev => {
+    const r = ev && ev.reason;
+    const msg = (r && (r.message || String(r))) || 'unknown error';
+    setSendStatus('bad',
+      'A background step failed: ' + msg + '. Try again, or reload the page.',
+      'فشل خطوة في الخلفية: ' + msg + '. حاول مرة أخرى أو أعد تحميل الصفحة.');
+  });
+
   window.addEventListener('beforeunload', saveAll);
+
+  if (!apiKey) {
+    setSendStatus('warn',
+      'No API key saved yet. Open Settings (bottom left), paste your Gemini key and press "Save key & load models".',
+      'لا يوجد مفتاح API محفوظ بعد. افتح الإعدادات (أسفل اليسار) والصق مفتاح Gemini ثم اضغط "Save key & load models".');
+  } else if (!state.settings.model) {
+    setSendStatus('warn',
+      'Key saved, but no model chosen yet. Open Settings and press "Refresh model list".',
+      'المفتاح محفوظ لكن لم يتم اختيار موديل. افتح الإعدادات واضغط "Refresh model list".');
+  } else {
+    setSendStatus('ok',
+      'Ready. Model: ' + state.settings.model + '. Type an order and press Send.',
+      'جاهز. الموديل: ' + state.settings.model + '. اكتب الطلب واضغط إرسال.');
+  }
+
+  window.__mqlBooted = true;
 });
+
