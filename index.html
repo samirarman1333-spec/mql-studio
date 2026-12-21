@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MQL Studio</title>
+<meta name="description" content="A private workbench for turning client orders into MQL4/MQL5 code with Gemini. Your key stays in your browser.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app" id="app">
+
+  <aside class="sidebar" id="sidebar" aria-label="Conversations">
+    <div class="sidebar-head">
+      <div class="brand">
+        <span class="brand-mark">MQL</span>
+        <span class="brand-name">Studio</span>
+      </div>
+      <button class="icon-btn" id="closeSidebar" title="Close menu" aria-label="Close menu">✕</button>
+    </div>
+
+    <button class="new-chat" id="newChat">
+      <span class="plus">+</span> New order
+    </button>
+
+    <div class="conv-list" id="convList" role="list"></div>
+
+    <div class="sidebar-foot">
+      <button class="ghost-btn" id="openSettings">⚙ Settings &amp; key</button>
+      <div class="key-state" id="keyState">No API key saved</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn menu-btn" id="openSidebar" title="Menu" aria-label="Menu">☰</button>
+      <div class="conv-title" id="convTitle">MQL Studio</div>
+      <button class="ghost-btn claude-btn" id="openInClaude" title="Copy this conversation and open Claude">Open in Claude</button>
+    </header>
+
+    <section class="messages" id="messages" aria-live="polite"></section>
+
+    <form class="composer" id="composer">
+      <textarea id="input" rows="1" placeholder="Paste the client's order, or describe the EA, indicator or script you need…" autocomplete="off"></textarea>
+      <button class="send" id="sendBtn" type="submit" title="Send (Enter)">Send</button>
+    </form>
+    <div class="hint">Enter to send · Shift+Enter for a new line · Code is never compiled here: always build it in MetaEditor.</div>
+  </main>
+</div>
+
+<!-- Settings -->
+<div class="overlay" id="settingsOverlay" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="sheet-head">
+      <h2 id="settingsTitle">Settings</h2>
+      <button class="icon-btn" id="closeSettings" aria-label="Close settings">✕</button>
+    </div>
+
+    <label class="field">
+      <span class="label">Gemini API key</span>
+      <input type="password" id="apiKey" placeholder="AIza…" spellcheck="false" autocomplete="off">
+    </label>
+    <div class="row">
+      <button class="primary-btn" id="saveKey">Save key &amp; load models</button>
+      <button class="ghost-btn" id="clearKey">Forget key</button>
+    </div>
+    <p class="fine">Stored only in this browser (localStorage) and sent only to Google's Gemini API. It is never written into the page's code or any repo.</p>
+
+    <label class="field">
+      <span class="label">Model</span>
+      <select id="modelSelect" disabled>
+        <option value="">Save a key first</option>
+      </select>
+    </label>
+    <div class="row">
+      <button class="ghost-btn" id="refreshModels">Refresh model list</button>
+    </div>
+
+    <div class="status" id="settingsStatus" hidden></div>
+
+    <hr>
+    <p class="fine">
+      Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.
+      The free tier is enough to start; heavy use may hit Google's quota.
+    </p>
+    <p class="fine">
+      Conversations live in this browser only. Clearing site data deletes them.
+    </p>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
