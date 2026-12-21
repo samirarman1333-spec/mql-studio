@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MQL Studio</title>
 <meta name="description" content="A private workbench for turning client orders into MQL4/MQL5 code with Gemini. Your key stays in your browser.">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
 <div class="app" id="app">
@@ -44,6 +44,9 @@
       <textarea id="input" rows="1" placeholder="Paste the client's order, or describe the EA, indicator or script you need…" autocomplete="off"></textarea>
       <button class="send" id="sendBtn" type="submit" title="Send (Enter)">Send</button>
     </form>
+
+    <div class="send-status" id="sendStatus" hidden role="status" aria-live="polite"></div>
+    <div class="char-count" id="charCount" hidden></div>
     <div class="hint">Enter to send · Shift+Enter for a new line · Code is never compiled here: always build it in MetaEditor.</div>
   </main>
 </div>
@@ -91,6 +94,41 @@
 
 <div class="toast" id="toast" hidden></div>
 
-<script src="app.js"></script>
+<script>
+/* If app.js never starts, say so in plain words instead of doing nothing. */
+(function () {
+  window.__mqlBooted = false;
+  window.__mqlFatal = function (msg) {
+    var d = document.getElementById('sendStatus');
+    if (d) {
+      d.hidden = false;
+      d.className = 'send-status bad';
+      d.textContent = msg;
+    }
+    var t = document.getElementById('toast');
+    if (t) { t.textContent = msg; t.hidden = false; }
+  };
+  window.addEventListener('error', function (ev) {
+    if (window.__mqlBooted) return;
+    var el = ev && ev.target;
+    if (el && el.tagName === 'SCRIPT') {
+      window.__mqlFatal('The page code (app.js) did not load, so Send cannot work. Reload with Ctrl+Shift+R (or pull down to refresh on a phone). If it keeps failing, an extension or network filter is blocking the script.');
+      return;
+    }
+    window.__mqlFatal('The page stopped with a JavaScript error before it started: ' + ((ev && ev.message) ? ev.message : 'unknown') + '. Reload with Ctrl+Shift+R.');
+  }, true);
+  window.addEventListener('unhandledrejection', function (ev) {
+    var r = ev && ev.reason;
+    window.__mqlFatal('A background step failed: ' + ((r && (r.message || String(r))) || 'unknown') + '. Reload the page.');
+  });
+  setTimeout(function () {
+    if (!window.__mqlBooted) {
+      window.__mqlFatal('This page did not finish starting, so nothing will happen when you press Send. Reload with Ctrl+Shift+R (or pull down to refresh). If the message stays, the browser blocked app.js — check ad-blockers and privacy extensions for this site.');
+    }
+  }, 4000);
+})();
+</script>
+<script src="app.js?v=3"></script>
+
 </body>
 </html>
