@@ -303,9 +303,11 @@ function renderErrorBlock(m, idx) {
     '<div class="err-line"><b>Could not get an answer.</b> ' + escapeHtml(en) + '</div>' +
     (ar ? '<div class="err-line ar" dir="rtl" lang="ar">' + escapeHtml(ar) + '</div>' : '') +
     (raw && raw !== en ? '<details class="err-raw"><summary>Technical details</summary><pre>' + escapeHtml(raw) + '</pre></details>' : '') +
-    (m.action === 'opensettings'
-      ? '<button class="code-btn" data-act="opensettings">Open Settings · افتح الإعدادات</button>'
-      : '<button class="code-btn" data-act="retry" data-idx="' + idx + '">Try again</button>') +
+    (m.action === 'switchmodel' && m.model
+      ? '<button class="code-btn" data-act="switchmodel" data-model="' + escapeHtml(m.model) + '">Use ' + escapeHtml(m.model) + ' instead · استخدم ' + escapeHtml(m.model) + '</button>'
+      : m.action === 'opensettings'
+        ? '<button class="code-btn" data-act="opensettings">Open Settings · افتح الإعدادات</button>'
+        : '<button class="code-btn" data-act="retry" data-idx="' + idx + '">Try again</button>') +
     '</div>';
 }
 
@@ -473,6 +475,15 @@ function renderModelSelect() {
 
 function pickDefault(models, current) {
   if (current && models.some(m => m.name === current)) return current;
+  const verOf = n => parseFloat((String(n).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
+  const risky = /preview|exp|thinking|tts|image|audio|live|latest/;
+  const newestOf = list => list.slice().sort((a, b) => verOf(b.name) - verOf(a.name) || a.name.localeCompare(b.name))[0];
+  const lite = models.filter(m => /-flash-lite$/.test(m.name) && !risky.test(m.name));
+  if (lite.length) return newestOf(lite).name;
+  const flash = models.filter(m => /-flash$/.test(m.name) && !risky.test(m.name));
+  if (flash.length) return newestOf(flash).name;
+  const anySafe = models.filter(m => !risky.test(m.name));
+  if (anySafe.length) return newestOf(anySafe).name;
   const score = n => {
     let s = 0;
     const v = parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
@@ -539,7 +550,7 @@ async function loadModels(report) {
   renderModelSelect();
   refreshKeyState();
   if (report) {
-    setStatus('ok', 'Key accepted. ' + models.length + ' models available; using ' + state.settings.model + '. You can change it in the dropdown above.');
+    setStatus('ok', 'Key accepted. ' + models.length + ' models available; using ' + state.settings.model + ' because it is the most widely available flash model on your key. You can change it in the dropdown above.');
   }
   return true;
 }
@@ -587,7 +598,8 @@ function explain(err) {
   const raw = (err && err.raw) ? String(err.raw).slice(0, 4000)
     : (err && err.stack ? String(err.stack).slice(0, 2000) : '');
   const status = err && err.httpStatus;
-  const model = modelLabel();
+  const model = (err && err.model) || modelLabel();
+  const next = (err && err.nextModel) || '';
   const blob = detail + ' ' + raw;
 
   if (err && err.userFacing) {
@@ -615,17 +627,26 @@ function explain(err) {
     };
   }
   if (status === 404) {
+    const retired = /no longer available|not found for API version|deprecated/i.test(blob);
     return {
-      en: 'Google does not offer the model "' + model + '" to this key. Open Settings, press "Refresh model list" and pick a model from the list.',
-      ar: 'جوجل لا يوفّر الموديل "' + model + '" لهذا المفتاح. افتح الإعدادات واضغط "Refresh model list" واختر موديلاً من القائمة.',
+      en: retired
+        ? 'Google has retired the model "' + model + '" for this key (404), so it cannot be used any more. Open Settings, press "Refresh model list" and pick another model, or press "Use ' + (next || 'another model') + ' instead".'
+        : 'Google does not offer the model "' + model + '" to this key (404). Open Settings, press "Refresh model list" and pick a model from the list.',
+      ar: retired
+        ? 'جوجل أوقف الموديل "' + model + '" لهذا المفتاح (404) فلم يعد قابلاً للاستخدام. افتح الإعدادات واضغط "Refresh model list" واختر موديلاً آخر، أو اضغط "Use ' + (next || 'another model') + ' instead".'
+        : 'جوجل لا يوفّر الموديل "' + model + '" لهذا المفتاح. افتح الإعدادات واضغط "Refresh model list" واختر موديلاً من القائمة.',
       raw: 'HTTP 404\n' + (raw || detail)
     };
   }
   if (status === 429 || /RESOURCE_EXHAUSTED/i.test(blob)) {
     return {
-      en: 'You have hit Google\'s rate limit for this key. Wait a minute, then send again. If it keeps happening, the free daily quota is finished for today.',
-      ar: 'وصلت إلى حد الاستخدام المسموح لهذا المفتاح في جوجل. انتظر دقيقة ثم أرسل مرة أخرى، وإذا تكرر ذلك فحصة اليوم المجانية انتهت.',
-      raw: 'HTTP ' + status + '\n' + (raw || detail)
+      en: 'Google has no quota left on this key for "' + model + '" (429 RESOURCE_EXHAUSTED). That is a limit on the key or the model, not a problem with your order, and nothing was charged.' +
+        (next ? ' Press "Use ' + next + ' instead" to send the same order on a model the free tier covers, or wait for the quota to reset.' : ' Wait for the quota to reset (a minute for per-minute limits, midnight Pacific for the daily one).'),
+      ar: 'لا توجد حصة متبقية لهذا المفتاح على الموديل "' + model + '" (429 RESOURCE_EXHAUSTED). هذا حد على المفتاح أو الموديل وليس مشكلة في طلبك، ولم يُخصم أي مبلغ.' +
+        (next ? ' اضغط "Use ' + next + ' instead" لإرسال نفس الطلب على موديل تشمله الخطة المجانية، أو انتظر تجدد الحصة.' : ' انتظر تجدد الحصة (دقيقة للحد الدقيقي، ومنتصف ليل المحيط الهادئ للحصة اليومية).'),
+      raw: 'HTTP ' + status + '\n' + (raw || detail),
+      action: next ? 'switchmodel' : '',
+      model: next || ''
     };
   }
   if (status === 400 && /too long|exceeds the maximum|token count|request payload/i.test(blob)) {
@@ -651,9 +672,13 @@ function explain(err) {
   }
   if (status >= 500) {
     return {
-      en: 'Google\'s servers are having trouble right now. Nothing is wrong with your setup; wait a moment and send again.',
-      ar: 'خوادم جوجل تواجه مشكلة الآن. لا شيء خطأ في إعداداتك؛ انتظر قليلاً ثم أرسل مرة أخرى.',
-      raw: 'HTTP ' + status + '\n' + (raw || detail)
+      en: 'Google answered with an error from its own servers for "' + model + '" (' + status + '). With a new model that usually means it is busy or not open to free keys yet, so waiting often does not help.' +
+        (next ? ' Press "Use ' + next + ' instead" and the same order goes out on a model that works.' : ' Wait a moment and send again.'),
+      ar: 'أعاد جوجل خطأً من خوادمه للموديل "' + model + '" (' + status + '). مع موديل جديد يعني ذلك عادةً أنه مشغول أو غير مفتوح للمفاتيح المجانية بعد، لذا الانتظار غالباً لا يفيد.' +
+        (next ? ' اضغط "Use ' + next + ' instead" ليُرسل نفس الطلب على موديل يعمل.' : ' انتظر قليلاً ثم أرسل مرة أخرى.'),
+      raw: 'HTTP ' + status + '\n' + (raw || detail),
+      action: next ? 'switchmodel' : '',
+      model: next || ''
     };
   }
   return {
@@ -684,11 +709,41 @@ function scoreModel(n) {
 /* The model the key returned first, then the best of the rest. */
 function candidateModels() {
   const listed = (state.settings.models || []).map(m => m.name).filter(Boolean);
+  const risky = /preview|exp|thinking|tts|image|audio|live|latest/;
+  const ver = n => parseFloat((String(n).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
   const out = [];
   if (state.settings.model) out.push(state.settings.model);
-  const ranked = listed.slice().sort((a, b) => scoreModel(b) - scoreModel(a));
-  for (const n of ranked) if (out.indexOf(n) < 0) out.push(n);
+  const lite = listed
+    .filter(n => /-flash-lite$/.test(n) && !risky.test(n) && out.indexOf(n) < 0)
+    .sort((a, b) => ver(b) - ver(a));
+  const flash = listed
+    .filter(n => /-flash$/.test(n) && !risky.test(n) && out.indexOf(n) < 0 && lite.indexOf(n) < 0)
+    .sort((a, b) => ver(b) - ver(a));
+  for (const n of lite) out.push(n);
+  for (const n of flash) out.push(n);
+  const rest = listed
+    .filter(n => out.indexOf(n) < 0)
+    .sort((a, b) => scoreModel(b) - scoreModel(a));
+  for (const n of rest) out.push(n);
   return out.slice(0, 4);
+}
+
+function whyUnusable(err) {
+  if (!err) return 'unavailable';
+  if (err.httpStatus === 503) return 'overloaded at Google right now';
+  if (err.httpStatus === 429) return 'out of quota for this key';
+  if (err.httpStatus === 404) return 'not available for this key';
+  if (err.httpStatus >= 500) return 'returning a server error at Google';
+  return 'unavailable';
+}
+
+function whyUnusableAr(err) {
+  if (!err) return 'غير متاح';
+  if (err.httpStatus === 503) return 'محمّل بالأكثر من طاقته عند جوجل الآن';
+  if (err.httpStatus === 429) return 'انتهت حصته لهذا المفتاح';
+  if (err.httpStatus === 404) return 'غير متاح لهذا المفتاح';
+  if (err.httpStatus >= 500) return 'يعيد خطأً من خوادم جوجل';
+  return 'غير متاح';
 }
 
 function textFromPayload(payload) {
@@ -703,22 +758,31 @@ function textFromPayload(payload) {
   return out;
 }
 
-function isModelProblem(err) {
+function isSwitchable(err) {
   if (!err || !err.fromApi) return false;
   const blob = (err.apiMessage || '') + ' ' + (err.raw || '');
-  if (err.httpStatus === 404) return true;
-  if (err.httpStatus === 400 && /model/i.test(blob) && /not found|not supported|does not support|invalid model|unavailable/i.test(blob)) return true;
+  const st = err.httpStatus;
+  if (st === 404) return true;
+  if (st === 429 || /RESOURCE_EXHAUSTED/i.test(blob)) return true;
+  if (st >= 500) return true;
+  if (st === 400 && /model/i.test(blob) && /not found|not supported|does not support|invalid model|unavailable/i.test(blob)) return true;
   return false;
 }
 
-async function oneRequest(model, contents, onDelta) {
+function reasonOf(err) {
+  if (!err) return 'error';
+  if (err.httpStatus) return String(err.httpStatus);
+  return 'error';
+}
+
+async function oneRequest(model, contents, onDelta, stream) {
   const body = {
     systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
     contents,
     generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 32768 }
   };
   const url = API_ROOT + '/models/' + encodeURIComponent(model) +
-    ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(apiKey);
+    (stream === false ? ':generateContent?key=' : ':streamGenerateContent?alt=sse&key=') + encodeURIComponent(apiKey);
 
   const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
   const killer = ctrl ? setTimeout(() => ctrl.abort(), 300000) : null;
@@ -799,6 +863,7 @@ async function oneRequest(model, contents, onDelta) {
         throw userError('Google replied with something that is not a JSON answer, so nothing could be read. Try again.',
           'رد جوجل بشيء ليس إجابة JSON فلم نستطع قراءته. حاول مرة أخرى.');
       }
+      sawChunk = true;
       handle(json);
     }
   } finally {
@@ -831,6 +896,21 @@ async function oneRequest(model, contents, onDelta) {
   return full;
 }
 
+/* Streaming first; if Google answers with a 5xx, ask the same model
+   again without live streaming before moving to another model. */
+async function withTransport(model, contents, onDelta) {
+  try {
+    return await oneRequest(model, contents, onDelta, true);
+  } catch (err) {
+    if (!(err && err.httpStatus >= 500)) throw err;
+    onDelta('');
+    setSendStatus('warn',
+      '"' + model + '" is ' + whyUnusable(err) + ' (' + err.httpStatus + '). Asking the same model again without live streaming…',
+      '"' + model + '" ' + whyUnusableAr(err) + ' (' + err.httpStatus + '). أعيد الطلب على نفس الموديل بدون بث مباشر…');
+    return await oneRequest(model, contents, onDelta, false);
+  }
+}
+
 async function callGemini(conv, onDelta) {
   if (!apiKey) {
     throw userError('No API key saved. Open Settings, paste your Gemini key and press "Save key & load models".',
@@ -856,8 +936,10 @@ async function callGemini(conv, onDelta) {
   }
 
   let lastErr = null;
+  const tried = [];
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
+    tried.push(model);
     if (i > 0) {
       setSendStatus('warn',
         'The model "' + models[0] + '" did not work for this key. Trying "' + model + '" instead…',
@@ -865,8 +947,9 @@ async function callGemini(conv, onDelta) {
       onDelta('');
     }
     try {
-      const text = await oneRequest(model, contents, onDelta);
+      const text = await withTransport(model, contents, onDelta);
       usedModel = model;
+      setSendStatus('ok', 'Answer received from ' + model + '.', 'تم استلام الرد من ' + model + '.');
       if (state.settings.model !== model) {
         state.settings.model = model;
         saveAll();
@@ -877,10 +960,141 @@ async function callGemini(conv, onDelta) {
     } catch (err) {
       lastErr = err;
       onDelta('');
-      if (!isModelProblem(err) || i === models.length - 1) throw err;
+      const switchable = isSwitchable(err);
+      const remaining = models.filter(function (n) { return tried.indexOf(n) < 0; });
+      if (!switchable || !remaining.length) {
+        if (switchable && remaining.length) {
+          err.nextModel = remaining[0];
+          err.model = model;
+        }
+        throw err;
+      }
+      const nextModel = remaining[0];
+      setSendStatus('warn',
+        '"' + model + '" is ' + whyUnusable(err) + ' (' + reasonOf(err) + '). Switching to "' + nextModel + '" and sending the same order again.',
+        '"' + model + '" ' + whyUnusableAr(err) + ' (' + reasonOf(err) + '). أحوّل إلى "' + nextModel + '" وأرسل نفس الطلب مرة أخرى.');
     }
   }
   throw lastErr;
+}
+
+
+/* --------------------------- attachments -------------------------- */
+
+let attached = [];
+
+const OK_EXT = ['.mq4', '.mq5', '.mqh', '.txt'];
+const MAX_FILE = 1500000;
+
+function extOf(name) {
+  const i = String(name).lastIndexOf('.');
+  return i < 0 ? '' : String(name).slice(i).toLowerCase();
+}
+
+function readFileText(file) {
+  return new Promise(function (resolve, reject) {
+    const fr = new FileReader();
+    fr.onload = function () { resolve(String(fr.result || '')); };
+    fr.onerror = function () { reject(new Error('read failed')); };
+    fr.readAsText(file, 'UTF-8');
+  });
+}
+
+async function handleFiles(list) {
+  const files = Array.prototype.slice.call(list || []);
+  if (!files.length) return;
+  let added = 0;
+  for (const f of files) {
+    const ext = extOf(f.name);
+    if (OK_EXT.indexOf(ext) < 0) {
+      setSendStatus('bad',
+        '"' + f.name + '" is not a code file, so it was not attached. Attach .mq4, .mq5, .mqh or .txt.',
+        'الملف "' + f.name + '" ليس ملف كود فلم يُرفق. أرفق ملف .mq4 أو .mq5 أو .mqh أو .txt.');
+      continue;
+    }
+    if (f.size > MAX_FILE) {
+      setSendStatus('bad',
+        '"' + f.name + '" is ' + Math.round(f.size / 1024) + ' KB, which is too large for one message (limit 1.5 MB). Split the file and attach the parts.',
+        'الملف "' + f.name + '" حجمه ' + Math.round(f.size / 1024) + ' كيلوبايت وهو أكبر من الحد (1.5 ميجابايت). قسّم الملف وأرفق الأجزاء.');
+      continue;
+    }
+    try {
+      const text = await readFileText(f);
+      if (!text || !text.trim()) {
+        setSendStatus('bad',
+          '"' + f.name + '" is empty, so there is nothing in it to send.',
+          'الملف "' + f.name + '" فارغ فلا يوجد فيه ما يُرسل.');
+        continue;
+      }
+      attached.push({ name: f.name, size: f.size, text: text });
+      added++;
+    } catch (e) {
+      setSendStatus('bad',
+        '"' + f.name + '" could not be read by the browser. Try attaching it again.',
+        'لم يستطع المتصفح قراءة الملف "' + f.name + '". حاول إرفاقه مرة أخرى.');
+    }
+  }
+  renderAttachments();
+  updateCharCount();
+  if (added) {
+    setSendStatus('ok',
+      added + ' file(s) attached, ' + attachedChars().toLocaleString() + ' characters in total. The whole text goes with your order.',
+      'تم إرفاق ' + added + ' ملف، ' + attachedChars().toLocaleString() + ' حرفاً في المجموع. يُرسل النص كله مع طلبك.');
+  }
+}
+
+function attachedChars() {
+  let n = 0;
+  for (const a of attached) n += a.text.length;
+  return n;
+}
+
+function renderAttachments() {
+  const box = document.getElementById('attachments');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!attached.length) { box.hidden = true; return; }
+  box.hidden = false;
+  attached.forEach(function (a, i) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;background:#151a21;border:1px solid #232b35;border-radius:6px;padding:6px 9px;font-size:12.5px;color:#c3ccd8;margin:0 0 6px;max-width:820px';
+    const name = document.createElement('span');
+    name.style.cssText = 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#e6eaf0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:340px';
+    name.textContent = a.name;
+    const count = document.createElement('span');
+    count.style.cssText = 'color:#8b97a6;white-space:nowrap';
+    count.textContent = a.text.length.toLocaleString() + ' characters';
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'code-btn';
+    rm.textContent = 'Remove';
+    rm.title = 'Remove this file';
+    rm.addEventListener('click', function () {
+      attached.splice(i, 1);
+      renderAttachments();
+      updateCharCount();
+      setSendStatus('info',
+        attached.length ? attached.length + ' file(s) still attached.' : 'File removed. Nothing attached now.',
+        attached.length ? 'ما زال ' + attached.length + ' ملف مرفقاً.' : 'تم حذف الملف. لا يوجد ملف مرفق الآن.');
+    });
+    row.appendChild(name);
+    row.appendChild(count);
+    row.appendChild(rm);
+    box.appendChild(row);
+  });
+}
+
+function composeOrder() {
+  const typed = els.input.value.trim();
+  if (!attached.length) return typed;
+  const parts = [];
+  attached.forEach(function (a) {
+    parts.push('--- Attached file: ' + a.name + ' (' + a.text.length.toLocaleString() + ' characters) ---');
+    parts.push(a.text.replace(/\s+$/, ''));
+    parts.push('--- End of ' + a.name + ' ---');
+  });
+  if (typed) { parts.push(''); parts.push(typed); }
+  return parts.join('\n');
 }
 
 /* ---------------------------- sending ----------------------------- */
@@ -904,10 +1118,13 @@ function setSendStatus(kind, en, ar) {
 function updateCharCount() {
   const el = document.getElementById('charCount');
   if (!el) return;
-  const n = els.input.value.length;
+  const typed = els.input.value.length;
+  const n = typed + attachedChars();
   if (n < 2000) { el.hidden = true; el.textContent = ''; return; }
   el.hidden = false;
-  el.textContent = n.toLocaleString() + ' characters ready to send · ' + n.toLocaleString() + ' حرف جاهز للإرسال';
+  const files = attached.length ? ' (' + attached.length + ' file' + (attached.length > 1 ? 's' : '') + ' attached)' : '';
+  const filesAr = attached.length ? ' (' + attached.length + ' ملف مرفق)' : '';
+  el.textContent = n.toLocaleString() + ' characters ready to send' + files + ' · ' + n.toLocaleString() + ' حرف جاهز للإرسال' + filesAr;
 }
 
 async function send() {
@@ -916,10 +1133,10 @@ async function send() {
       'ما زلت أنتظر الرد السابق. انتظر لحظة.');
     return;
   }
-  const text = els.input.value.trim();
+  const text = composeOrder();
   if (!text) {
-    setSendStatus('warn', 'Type or paste the order first, then press Send.',
-      'اكتب الطلب أو الصقه أولاً ثم اضغط إرسال.');
+    setSendStatus('warn', 'Type or paste the order first, or attach a file, then press Send.',
+      'اكتب الطلب أو الصقه أولاً، أو أرفق ملفاً، ثم اضغط إرسال.');
     els.input.focus();
     return;
   }
@@ -961,6 +1178,8 @@ async function send() {
   if (!conv.title || conv.title === 'New order') conv.title = titleFrom(text);
   conv.updatedAt = Date.now();
   els.input.value = '';
+  attached = [];
+  renderAttachments();
   autoGrow();
   updateCharCount();
   saveAll();
@@ -1008,7 +1227,7 @@ async function runTurn(conv) {
   } catch (err) {
     const info = explain(err);
     if (placeholder) conv.messages = conv.messages.filter(m => m !== placeholder);
-    conv.messages.push({ role: 'error', content: info.raw || info.en, en: info.en, ar: info.ar, ts: Date.now() });
+    conv.messages.push({ role: 'error', content: info.raw || info.en, en: info.en, ar: info.ar, action: info.action || '', model: info.model || '', ts: Date.now() });
     saveAll();
     setSendStatus('bad', info.en, info.ar);
   } finally {
@@ -1207,6 +1426,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
   els.input.addEventListener('input', autoGrow);
   els.input.addEventListener('input', updateCharCount);
+
+  const pickBtn = document.getElementById('pickFile');
+  const fileInput = document.getElementById('fileInput');
+  if (pickBtn && fileInput) {
+    pickBtn.addEventListener('click', function () { fileInput.click(); });
+    fileInput.addEventListener('change', async function () {
+      await handleFiles(fileInput.value ? fileInput.files : []);
+      fileInput.value = '';
+    });
+  }
   els.input.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
@@ -1219,6 +1448,22 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!btn) return;
     const act = btn.getAttribute('data-act');
     if (act === 'opensettings') { openSettings(); return; }
+    if (act === 'switchmodel') {
+      const want = btn.getAttribute('data-model');
+      if (!want) return;
+      state.settings.model = want;
+      saveAll();
+      renderModelSelect();
+      refreshKeyState();
+      const c2 = activeConv();
+      if (!c2 || busy) return;
+      c2.messages = c2.messages.filter(function (x) { return !(x.role === 'error' && x.action === 'switchmodel'); });
+      saveAll();
+      renderMessages();
+      setSendStatus('info', 'Switched to ' + want + '. Sending the same order again…', 'تم التحويل إلى ' + want + '. إعادة إرسال نفس الطلب…');
+      await runTurn(c2);
+      return;
+    }
     if (act === 'retry') {
       const conv = activeConv();
       if (!conv || busy) return;
