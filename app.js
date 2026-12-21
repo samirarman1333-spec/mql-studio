@@ -249,6 +249,14 @@ function renderMessages() {
       '<p>Paste a client order and MQL Studio writes the full file against your MQL-Pro-Workspace library.</p>' +
       '<div class="starters"></div>';
     const box = empty.querySelector('.starters');
+    if (!apiKey) {
+      const note = document.createElement('div');
+      note.className = 'nokey';
+      note.innerHTML = '<div class="nk-en"><b>First, save your Gemini API key.</b> It takes a minute: open Settings, paste the key, press "Save key & load models". Nothing can be written until that is done.</div>' +
+        '<div class="nk-ar" dir="rtl" lang="ar"><b>أولاً، احفظ مفتاح Gemini.</b> يستغرق دقيقة: افتح الإعدادات، الصق المفتاح، واضغط "Save key & load models". لا يمكن كتابة أي كود قبل ذلك.</div>' +
+        '<button type="button" class="primary-btn" data-act="opensettings">Open Settings · افتح الإعدادات</button>';
+      empty.insertBefore(note, box);
+    }
     STARTERS.forEach(text => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -295,7 +303,10 @@ function renderErrorBlock(m, idx) {
     '<div class="err-line"><b>Could not get an answer.</b> ' + escapeHtml(en) + '</div>' +
     (ar ? '<div class="err-line ar" dir="rtl" lang="ar">' + escapeHtml(ar) + '</div>' : '') +
     (raw && raw !== en ? '<details class="err-raw"><summary>Technical details</summary><pre>' + escapeHtml(raw) + '</pre></details>' : '') +
-    '<button class="code-btn" data-act="retry" data-idx="' + idx + '">Try again</button></div>';
+    (m.action === 'opensettings'
+      ? '<button class="code-btn" data-act="opensettings">Open Settings · افتح الإعدادات</button>'
+      : '<button class="code-btn" data-act="retry" data-idx="' + idx + '">Try again</button>') +
+    '</div>';
 }
 
 /* ------------------------ markdown-lite --------------------------- */
@@ -403,6 +414,7 @@ function refreshKeyState() {
     els.keyState.classList.remove('on');
     els.apiKey.placeholder = 'AIza…';
   }
+  if (els.sendBtn) els.sendBtn.textContent = apiKey ? 'Send' : 'Save key first';
 }
 
 function openSettings() {
@@ -918,8 +930,14 @@ async function send() {
     return;
   }
   if (!apiKey) {
-    setSendStatus('bad', 'No API key saved, so nothing can be sent. Open Settings (bottom left), paste your Gemini key and press "Save key & load models".',
-      'لا يوجد مفتاح API محفوظ فلا يمكن الإرسال. افتح الإعدادات (أسفل اليسار) والصق مفتاح Gemini ثم اضغط "Save key & load models".');
+    const en = 'No API key saved yet, so nothing can be sent. Open Settings, paste your Gemini key and press "Save key & load models". It takes a minute.';
+    const ar = 'لا يوجد مفتاح API محفوظ بعد فلا يمكن الإرسال. افتح الإعدادات والصق مفتاح Gemini ثم اضغط "Save key & load models". الأمر يستغرق دقيقة.';
+    conv.messages.push({ role: 'error', content: en, en: en, ar: ar, action: 'opensettings', ts: Date.now() });
+    conv.updatedAt = Date.now();
+    saveAll();
+    renderSidebar();
+    renderMessages();
+    setSendStatus('bad', en, ar);
     openSettings();
     return;
   }
@@ -1200,6 +1218,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const btn = ev.target.closest('[data-act]');
     if (!btn) return;
     const act = btn.getAttribute('data-act');
+    if (act === 'opensettings') { openSettings(); return; }
     if (act === 'retry') {
       const conv = activeConv();
       if (!conv || busy) return;
@@ -1250,6 +1269,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('beforeunload', saveAll);
 
   if (!apiKey) {
+    els.sendBtn.textContent = 'Save key first';
     setSendStatus('warn',
       'No API key saved yet. Open Settings (bottom left), paste your Gemini key and press "Save key & load models".',
       'لا يوجد مفتاح API محفوظ بعد. افتح الإعدادات (أسفل اليسار) والصق مفتاح Gemini ثم اضغط "Save key & load models".');
