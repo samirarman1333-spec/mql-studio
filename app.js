@@ -1,4 +1,13 @@
 'use strict';
+const WORKING_METHOD = [
+     '\n--- WORKING METHOD (adapted from obra/superpowers, MIT) ---',
+     '1. Pin the requirement first: symbol, timeframe, entry rule, exit rule, risk, and what "working" means. Ask for what is missing; if the choice is yours, list the assumptions.',
+     '2. Write the plan before the code, short enough to read on a phone: file, functions, inputs, signal, exits, checks.',
+     '3. Debug systematically: read the first error, reproduce, isolate the line, name the cause, fix the cause, re-check. Never patch a symptom.',  '4. MQL has no test runner: the compile and the tester are the tests. Compile clean in MetaEditor, then check on demo or in the Strategy Tester and read the journal.',
+     '5. Evidence before claims: never say the code works before saying what you checked and what you did not. Tell him to compile in MetaEditor first.',
+     '6. Review before delivery: inputs validated, one magic number per strategy through ArmanMagic, no repainting signal, stops respected, lot clamped, result checked.',
+     '--- END WORKING METHOD ---'
+   ].join('\n');
 
 /* ------------------------------------------------------------------ *
  * MQL Studio - a single-page workbench for MQL4/MQL5 orders.
@@ -1147,7 +1156,7 @@ function reasonOf(err) {
 
 async function oneRequest(model, contents, onDelta, stream) {
   const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + ARMAN_MT4_API + updatesBlock() + skillsBlock() }] },
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + WORKING_METHOD + ARMAN_MT4_API + updatesBlock() + skillsBlock() }] },
     contents,
     generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 32768 }
   };
