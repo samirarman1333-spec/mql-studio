@@ -10,6 +10,13 @@ const LS_STATE = 'mqlstudio.state.v1';
 const LS_KEY = 'mqlstudio.geminiKey.v1';
 const API_ROOT = 'https://generativelanguage.googleapis.com/v1beta';
 
+/* One conversation travels between devices as one small JSON file. These two
+   values are the file's identity and its shape version: a file written today
+   must still read correctly after a later change. */
+const EXPORT_FORMAT = 'mql-studio.conversation';
+const EXPORT_VERSION = 1;
+const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+
 const SYSTEM_INSTRUCTION = [
   'You are MQL Studio, the MQL developer Samir Arman talks to. He builds MetaTrader expert advisors, indicators and scripts for clients, and you are his second pair of hands: you discuss his ideas, answer his questions about strategy, risk and settings, and you write the code when he asks for it.',
   '',
@@ -138,6 +145,208 @@ function uid() {
   return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
+/* ------------------------- export / import ------------------------ *
+ * The bridge between the phone and the laptop is a file he carries himself:
+ * download it on one device, import it on the other. No server, no account.
+ * ------------------------------------------------------------------ */
+
+function fileSlug(title) {
+  const s = String(title || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '');
+  return s || 'conversation';
+}
+
+function dateStamp() {
+  const d = new Date();
+  const pad = n => (n < 10 ? '0' + n : String(n));
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
+
+function exportableMessages(conv) {
+  return conv.messages
+    .filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .map(m => ({ role: m.role, content: m.content, ts: m.ts || conv.updatedAt || Date.now() }));
+}
+
+function exportPayload(conv) {
+  return {
+    format: EXPORT_FORMAT,
+    version: EXPORT_VERSION,
+    app: 'MQL Studio',
+    exportedAt: new Date().toISOString(),
+    conversation: {
+      title: conv.title,
+      createdAt: conv.createdAt || Date.now(),
+      updatedAt: conv.updatedAt || Date.now(),
+      model: state.settings.model || '',
+      messages: exportableMessages(conv)
+    }
+  };
+}
+
+function exportConversation(conv) {
+  if (!conv) return;
+  const messages = exportableMessages(conv);
+  if (!messages.length) {
+    setSendStatus('warn',
+      'This conversation has no messages yet, so there is nothing to export.',
+      'المحادثة دي لسه مفيها رسائل، فمفيش حاجة تتنزّل.');
+    return;
+  }
+  const payload = exportPayload(conv);
+  const name = 'mql-studio-' + fileSlug(conv.title) + '-' + dateStamp() + '.json';
+  const blob = new Blob([JSON.stringify(payload, null, 2) + '\n'], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 800);
+  toast('Exported ' + name + ' · اتنزّلت ' + name);
+}
+
+function uniqueTitle(title) {
+  const base = String(title || 'Imported order').trim().slice(0, 80) || 'Imported order';
+  const taken = new Set(state.conversations.map(c => c.title));
+  if (!taken.has(base)) return base;
+  let n = 1;
+  let candidate = base + ' (imported)';
+  while (taken.has(candidate)) {
+    n += 1;
+    candidate = base + ' (imported ' + n + ')';
+  }
+  return candidate;
+}
+
+/* Reads a parsed file and says, in plain words, why it cannot be used when it
+   cannot. Never guesses: a file it does not understand changes nothing. */
+function conversationFromFile(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {
+      ok: false,
+      en: 'This file is not an MQL Studio conversation. Export a conversation from its menu (the download arrow), then import that file.',
+      ar: 'الملف ده مش محادثة MQL Studio. نزّل المحادثة من قائمتها (سهم التنزيل)، وبعدين استورد الملف ده.'
+    };
+  }
+  const src = payload.conversation && typeof payload.conversation === 'object' ? payload.conversation : null;
+  if (payload.format !== EXPORT_FORMAT && !(src && Array.isArray(src.messages))) {
+    return {
+      ok: false,
+      en: 'This file is not an MQL Studio conversation. Export a conversation from its menu (the download arrow), then import that file.',
+      ar: 'الملف ده مش محادثة MQL Studio. نزّل المحادثة من قائمتها (سهم التنزيل)، وبعدين استورد الملف ده.'
+    };
+  }
+  const version = Number(payload.version || 0);
+  if (version > EXPORT_VERSION) {
+    return {
+      ok: false,
+      en: 'This file was saved by a newer MQL Studio (file version ' + version + '). This page reads version ' + EXPORT_VERSION + ', so nothing was imported. Reload the page to get the newest version, then import it again.',
+      ar: 'الملف ده اتحفظ بنسخة أحدث من MQL Studio (إصدار ' + version + '). الصفحة دي بتقرا إصدار ' + EXPORT_VERSION + '، فمفيش حاجة اتستوردت. اعمل ريفريش للصفحة وبعدين استورده تاني.'
+    };
+  }
+  const source = src || payload;
+  const raw = Array.isArray(source.messages) ? source.messages : [];
+  const messages = raw
+    .filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .map(m => ({ role: m.role, content: m.content, ts: Number(m.ts) || Date.now() }));
+  if (!messages.length) {
+    return {
+      ok: false,
+      en: 'That file holds a conversation with no messages in it, so nothing was imported.',
+      ar: 'الملف فيه محادثة بس من غير أي رسالة، فمفيش حاجة اتستوردت.'
+    };
+  }
+  const now = Date.now();
+  return {
+    ok: true,
+    conv: {
+      id: uid(),
+      title: uniqueTitle(source.title),
+      createdAt: Number(source.createdAt) || now,
+      updatedAt: now,
+      messages: messages
+    }
+  };
+}
+
+function readTextFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('read failed'));
+    reader.readAsText(file);
+  });
+}
+
+async function importConversationFile(file) {
+  if (!file) return;
+  if (busy) {
+    setSendStatus('warn',
+      'An answer is still coming in. Wait for it to finish, then import.',
+      'لسه في رد جاي. استنى يخلص وبعدين استورد.');
+    return;
+  }
+  if (!file.size) {
+    setSendStatus('bad',
+      'That file is empty, so there is nothing to import.',
+      'الملف فاضي، فمفيش حاجة تتستورد.');
+    return;
+  }
+  if (file.size > MAX_IMPORT_BYTES) {
+    setSendStatus('bad',
+      'That file is ' + Math.round(file.size / 1048576) + ' MB. A conversation file is a few kilobytes, so this is not one. Nothing was imported.',
+      'الملف ده ' + Math.round(file.size / 1048576) + ' ميجا. ملف المحادثة كام كيلو بايت، فده مش ملف محادثة. مفيش حاجة اتستوردت.');
+    return;
+  }
+  let text = '';
+  try {
+    text = await readTextFile(file);
+  } catch (e) {
+    setSendStatus('bad',
+      'This browser could not read the file. Try choosing it again.',
+      'المتصفح معرفش يقرا الملف. جرّب تختاره تاني.');
+    return;
+  }
+  if (!text.trim()) {
+    setSendStatus('bad',
+      'That file is empty, so there is nothing to import.',
+      'الملف فاضي، فمفيش حاجة تتستورد.');
+    return;
+  }
+  let payload = null;
+  try {
+    payload = JSON.parse(text);
+  } catch (e) {
+    setSendStatus('bad',
+      'This file is not an MQL Studio conversation: it is not a JSON file. Import the .json file you exported from a conversation menu.',
+      'الملف ده مش محادثة MQL Studio: مش ملف JSON. استورد ملف الـ.json اللي نزّلته من قائمة المحادثة.');
+    return;
+  }
+  const result = conversationFromFile(payload);
+  if (!result.ok) {
+    setSendStatus('bad', result.en, result.ar);
+    return;
+  }
+  const conv = result.conv;
+  state.conversations.push(conv);
+  state.activeId = conv.id;
+  saveAll();
+  renderSidebar();
+  stickBottom = true;
+  renderMessages();
+  closeSidebarMobile();
+  const n = conv.messages.length;
+  const en = 'Imported "' + conv.title + '" with ' + n + ' message' + (n === 1 ? '' : 's') + '. It is saved in this browser now.';
+  const ar = 'اتستوردت "' + conv.title + '" وفيها ' + n + ' رسالة. بقت محفوظة في المتصفح ده.';
+  setSendStatus('ok', en, ar);
+  toast('Imported · اتستوردت');
+}
+
 function activeConv() {
   return state.conversations.find(c => c.id === state.activeId) || null;
 }
@@ -189,6 +398,14 @@ function renderSidebar() {
     const actions = document.createElement('div');
     actions.className = 'conv-actions';
 
+    const expBtn = document.createElement('button');
+    expBtn.className = 'mini';
+    expBtn.type = 'button';
+    expBtn.title = 'Export this conversation to a file · نزّل المحادثة في ملف';
+    expBtn.setAttribute('aria-label', 'Export this conversation to a file');
+    expBtn.textContent = '⤓';
+    expBtn.addEventListener('click', ev => { ev.stopPropagation(); exportConversation(conv); });
+
     const renameBtn = document.createElement('button');
     renameBtn.className = 'mini';
     renameBtn.type = 'button';
@@ -203,6 +420,7 @@ function renderSidebar() {
     delBtn.textContent = '🗑';
     delBtn.addEventListener('click', ev => { ev.stopPropagation(); deleteConversation(conv.id); });
 
+    actions.appendChild(expBtn);
     actions.appendChild(renameBtn);
     actions.appendChild(delBtn);
 
@@ -1951,6 +2169,17 @@ document.addEventListener('DOMContentLoaded', () => {
     closeSidebarMobile();
     els.input.focus();
   });
+
+  const importBtn = document.getElementById('importChat');
+  const importInput = document.getElementById('importInput');
+  if (importBtn && importInput) {
+    importBtn.addEventListener('click', function () { importInput.click(); });
+    importInput.addEventListener('change', async function () {
+      const file = importInput.files && importInput.files[0];
+      importInput.value = '';
+      if (file) await importConversationFile(file);
+    });
+  }
 
   document.getElementById('openSettings').addEventListener('click', openSettings);
   document.getElementById('closeSettings').addEventListener('click', closeSettings);
