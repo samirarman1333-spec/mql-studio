@@ -1040,6 +1040,41 @@ const BUNDLED_SKILLS = [
       '',
       'When a cut removes behaviour, say plainly what was removed and what now replaces it, so the reader is not left wondering where it went.'
     ].join('\n')
+  },
+  {
+    id: 'bundled-security-robustness',
+    name: 'Security & robustness · الأمان والمتانة',
+    text: [
+      'Treat every external value as hostile until it is checked, and every trade call as unconfirmed until its return code says otherwise.',
+      '',
+      'No hardcoded credentials or identity:',
+      '- Never put an account number, investor password, master password, broker API key, licence string or webhook secret in the source, in an input default, or in a comment. If one is needed, it comes from an input the user fills, and the code says so.',
+      '- Never print a password, a key or a full account number, not even in a debug log, not even truncated to "just the last digits".',
+      '',
+      'Validate every external input:',
+      '- Every indicator handle is checked for INVALID_HANDLE immediately after creation, and the code returns or skips rather than passing it to CopyBuffer.',
+      '- Every CopyBuffer and CopyRates return value is checked. A return of -1 means the destination array was not filled: do not read it as if it were.',
+      '- Every array index is bounded before it is used, including arrays returned from user code and series indexed as time or shift.',
+      '- No division without a zero check, including dividing by a spread, a range, a tick size or an account value that can be zero.',
+      '- No uninitialised MqlTradeRequest or MqlTradeResult passed to OrderSend. Zero the struct, then fill every field that matters, then send.',
+      '- Rates and prices are checked for zero and for EMPTY_VALUE before use.',
+      '',
+      'Order safety:',
+      '- Every trade call return code is checked and the retcode is handled explicitly. A true return from OrderSend means the request was accepted for processing, not that a position exists.',
+      '- Never assume a fill. Read the position or the deal back before acting on it.',
+      '- Guard against sending on a closed symbol, on a symbol the broker has stopped, or outside market hours; check the symbol trade mode and the session.',
+      '- Clamp the lot size to the broker minimum, maximum and step, and check margin before sending. Round to the step, do not round to two decimals out of habit.',
+      '',
+      'File and network access:',
+      '- Every FileOpen is checked for INVALID_HANDLE, and every handle is closed on every exit path, including early returns.',
+      '- WebRequest is used only with a URL that is declared in the terminal allowlist, with a timeout, and its result code is checked. No silent retries in a loop.',
+      '- Nothing is written outside the terminal Files sandbox, and no path is built from untrusted text without stripping separators.',
+      '',
+      'Logging:',
+      '- Logs carry the retcode, the symbol, the ticket and the decision. They never carry balances, account numbers or credentials.',
+      '',
+      'When any of these checks is missing and you cannot add it, say so plainly instead of leaving it out silently.'
+    ].join('\n')
   }
 ];
 
