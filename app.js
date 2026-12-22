@@ -207,7 +207,7 @@ function exportConversation(conv) {
   document.body.appendChild(a);
   a.click();
   setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 800);
-  toast('Exported ' + name + ' · اتنزّلت ' + name);
+  toast('Exported · اتنزّلت: ' + name);
 }
 
 function uniqueTitle(title) {
