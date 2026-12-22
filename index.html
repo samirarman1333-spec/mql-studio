@@ -2,10 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MQL Studio</title>
 <meta name="description" content="A private workbench for turning client orders into MQL4/MQL5 code with Gemini. Your key stays in your browser.">
-<link rel="stylesheet" href="styles.css?v=9">
+<link rel="stylesheet" href="styles.css?v=10">
 </head>
 <body>
 <div class="app" id="app">
@@ -47,6 +48,7 @@
     <div class="attachments" id="attachments" style="max-width:852px;width:100%;margin:0 auto;padding:0 16px" hidden></div>
     <form class="composer" id="composer">
       <textarea id="input" rows="1" placeholder="Paste the client's order, or describe the EA, indicator or script you need…" autocomplete="off"></textarea>
+      <button class="ghost-btn stop-btn" id="stopBtn" type="button" hidden>Stop · إيقاف</button>
       <button class="send" id="sendBtn" type="submit" title="Send (Enter)">Send</button>
     </form>
 
@@ -157,7 +159,7 @@
   }, 4000);
 })();
 </script>
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 
 </body>
 </html>
