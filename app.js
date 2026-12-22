@@ -41,6 +41,7 @@ let busy = false;
 let usedModel = '';
 let currentAbort = null;
 let userStopped = false;
+let pageUnloading = false;
 
 /* ----------------------------- storage ---------------------------- */
 
@@ -357,8 +358,19 @@ function renderProse(chunk) {
   let listType = null;
   const closeList = () => { if (listType) { html += '</' + listType + '>'; listType = null; } };
 
-  for (const raw of lines) {
-    const line = raw.replace(/\s+$/, '');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\s+$/, '');
+    // A markdown table: a row of pipes followed by a |---| separator row.
+    if (isTableRow(line) && i + 1 < lines.length && isTableRule(lines[i + 1])) {
+      closeList();
+      const head = splitTableRow(line);
+      const body = [];
+      let j = i + 2;
+      while (j < lines.length && isTableRow(lines[j]) && lines[j].trim()) { body.push(splitTableRow(lines[j])); j++; }
+      html += tableHtml(head, body);
+      i = j - 1;
+      continue;
+    }
     const ul = line.match(/^\s*[-*]\s+(.*)$/);
     const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
     const heading = line.match(/^\s*#{1,4}\s+(.*)$/);
@@ -375,6 +387,34 @@ function renderProse(chunk) {
   }
   closeList();
   return html;
+}
+
+function isTableRow(line) {
+  return /\|/.test(line) && line.trim().indexOf('|') >= 0;
+}
+
+function isTableRule(line) {
+  return /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line || '');
+}
+
+function splitTableRow(line) {
+  let s = String(line).trim();
+  if (s.charAt(0) === '|') s = s.slice(1);
+  if (s.charAt(s.length - 1) === '|') s = s.slice(0, -1);
+  return s.split('|').map(c => c.trim());
+}
+
+function tableHtml(head, body) {
+  let out = '<table class="md-table"><thead><tr>';
+  head.forEach(c => { out += '<th>' + inlineFmt(c) + '</th>'; });
+  out += '</tr></thead><tbody>';
+  body.forEach(row => {
+    out += '<tr>';
+    for (let k = 0; k < head.length; k++) out += '<td>' + inlineFmt(row[k] || '') + '</td>';
+    out += '</tr>';
+  });
+  out += '</tbody></table>';
+  return out;
 }
 
 function inlineFmt(s) {
@@ -616,10 +656,11 @@ async function apiError(res) {
   return err;
 }
 
-function userError(message, arabic) {
+function userError(message, arabic, head) {
   const e = new Error(message);
   e.userFacing = true;
   e.arabic = arabic || '';
+  if (head) e.head = head;
   return e;
 }
 
@@ -639,26 +680,26 @@ function explain(err) {
   const blob = detail + ' ' + raw;
 
   if (err && err.userFacing) {
-    return { en: detail, ar: err.arabic || 'تعذر إكمال الطلب. حاول مرة أخرى.', raw: raw || detail };
+    return { en: detail, ar: err.arabic || 'مقدرناش نكمل الطلب. جرب تاني.', raw: raw || detail, head: err.head || '' };
   }
   if (!err || !err.fromApi) {
     return {
       en: 'The browser could not reach Google, so the request never left your computer. Check the internet connection and try again. If an ad-blocker or VPN is on, turn it off for this page.',
-      ar: 'المتصفح لم يستطع الوصول إلى جوجل، فالطلب لم يُرسل أصلاً. تأكد من اتصال الإنترنت وحاول مرة أخرى، وإذا كان مانع الإعلانات أو الـ VPN شغالاً فأوقفه لهذه الصفحة.',
+      ar: 'المتصفح مش قادر يوصل لجوجل، فالطلب ماراحش أصلاً. اتأكد من النت وجرب تاني، ولو فيه مانع إعلانات أو VPN شغال اقفله للصفحة دي.',
       raw: 'Network error: ' + detail + (raw ? '\n\n' + raw : '')
     };
   }
   if (status === 400 && /API key not valid|API_KEY_INVALID|API key expired/i.test(blob)) {
     return {
       en: 'Google says the API key is not valid. Copy a fresh key from aistudio.google.com/apikey, open Settings, paste it and press "Save key & load models".',
-      ar: 'جوجل يقول إن مفتاح API غير صالح. انسخ مفتاحاً جديداً من aistudio.google.com/apikey، ثم افتح الإعدادات والصقه واضغط "Save key & load models".',
+      ar: 'جوجل بيقول إن مفتاح API مش صالح. انسخ مفتاح جديد من aistudio.google.com/apikey، وافتح الإعدادات والصقه ودوس "Save key & load models".',
       raw: 'HTTP 400\n' + (raw || detail)
     };
   }
   if (status === 403 || /SERVICE_DISABLED|PERMISSION_DENIED/i.test(blob)) {
     return {
       en: 'This key is not allowed to use the Gemini API. In Google Cloud, open the key\'s project, enable "Generative Language API", then try again.',
-      ar: 'هذا المفتاح غير مسموح له باستخدام Gemini API. في Google Cloud افتح مشروع المفتاح وفعّل "Generative Language API" ثم حاول مرة أخرى.',
+      ar: 'المفتاح ده مش مسموح له يستخدم Gemini API. في Google Cloud افتح مشروع المفتاح وفعّل "Generative Language API" وبعدها جرب تاني.',
       raw: 'HTTP ' + status + '\n' + (raw || detail)
     };
   }
@@ -669,8 +710,8 @@ function explain(err) {
         ? 'Google has retired the model "' + model + '" for this key (404), so it cannot be used any more. Open Settings, press "Refresh model list" and pick another model, or press "Use ' + (next || 'another model') + ' instead".'
         : 'Google does not offer the model "' + model + '" to this key (404). Open Settings, press "Refresh model list" and pick a model from the list.',
       ar: retired
-        ? 'جوجل أوقف الموديل "' + model + '" لهذا المفتاح (404) فلم يعد قابلاً للاستخدام. افتح الإعدادات واضغط "Refresh model list" واختر موديلاً آخر، أو اضغط "Use ' + (next || 'another model') + ' instead".'
-        : 'جوجل لا يوفّر الموديل "' + model + '" لهذا المفتاح. افتح الإعدادات واضغط "Refresh model list" واختر موديلاً من القائمة.',
+        ? 'جوجل وقف الموديل "' + model + '" للمفتاح ده (404) فمبقاش ينفع. افتح الإعدادات ودوس "Refresh model list" واختار موديل تاني، أو دوس "Use ' + (next || 'another model') + ' instead".'
+        : 'جوجل مش بيوفّر الموديل "' + model + '" للمفتاح ده. افتح الإعدادات ودوس "Refresh model list" واختار موديل من القائمة.',
       raw: 'HTTP 404\n' + (raw || detail)
     };
   }
@@ -678,8 +719,8 @@ function explain(err) {
     return {
       en: 'Google has no quota left on this key for "' + model + '" (429 RESOURCE_EXHAUSTED). That is a limit on the key or the model, not a problem with your order, and nothing was charged.' +
         (next ? ' Press "Use ' + next + ' instead" to send the same order on a model the free tier covers, or wait for the quota to reset.' : ' Wait for the quota to reset (a minute for per-minute limits, midnight Pacific for the daily one).'),
-      ar: 'لا توجد حصة متبقية لهذا المفتاح على الموديل "' + model + '" (429 RESOURCE_EXHAUSTED). هذا حد على المفتاح أو الموديل وليس مشكلة في طلبك، ولم يُخصم أي مبلغ.' +
-        (next ? ' اضغط "Use ' + next + ' instead" لإرسال نفس الطلب على موديل تشمله الخطة المجانية، أو انتظر تجدد الحصة.' : ' انتظر تجدد الحصة (دقيقة للحد الدقيقي، ومنتصف ليل المحيط الهادئ للحصة اليومية).'),
+      ar: 'مفيش حصة فاضلة للمفتاح ده على الموديل "' + model + '" (429 RESOURCE_EXHAUSTED). ده حد على المفتاح أو الموديل ومش مشكلة في طلبك، ومفيش أي مبلغ اتخصم.' +
+        (next ? ' دوس "Use ' + next + ' instead" وهيبعت نفس الطلب على موديل الخطة المجانية بتشمله، أو استنى لحد ما الحصة تتجدد.' : ' استنى لحد ما الحصة تتجدد (دقيقة للحد الدقيقي، ومنتصف ليل المحيط الهادئ للحصة اليومية).'),
       raw: 'HTTP ' + status + '\n' + (raw || detail),
       action: next ? 'switchmodel' : '',
       model: next || ''
@@ -688,21 +729,21 @@ function explain(err) {
   if (status === 400 && /too long|exceeds the maximum|token count|request payload/i.test(blob)) {
     return {
       en: 'The order is too long for this model. Send only the part you want converted, or split the file into two messages.',
-      ar: 'الطلب أطول من المسموح لهذا الموديل. أرسل الجزء المطلوب تحويله فقط، أو قسّم الملف على رسالتين.',
+      ar: 'الطلب أطول من المسموح للموديل ده. ابعت الجزء اللي عايز تحوله بس، أو قسّم الملف على رسالتين.',
       raw: 'HTTP 400\n' + (raw || detail)
     };
   }
   if (status === 400) {
     return {
       en: 'Google refused the request. Open Settings, refresh the model list and pick another model, then try again.',
-      ar: 'جوجل رفض الطلب. افتح الإعدادات وحدّث قائمة الموديلات واختر موديلاً آخر ثم حاول مرة أخرى.',
+      ar: 'جوجل رفض الطلب. افتح الإعدادات وحدّث قائمة الموديلات واختار موديل تاني وبعدها جرب تاني.',
       raw: 'HTTP 400\n' + (raw || detail)
     };
   }
   if (status === 401) {
     return {
       en: 'Google did not accept the key. Save a fresh key in Settings and try again.',
-      ar: 'جوجل لم يقبل المفتاح. احفظ مفتاحاً جديداً في الإعدادات ثم حاول مرة أخرى.',
+      ar: 'جوجل ماقبلش المفتاح. احفظ مفتاح جديد في الإعدادات وبعدها جرب تاني.',
       raw: 'HTTP 401\n' + (raw || detail)
     };
   }
@@ -710,8 +751,8 @@ function explain(err) {
     return {
       en: 'Google answered with an error from its own servers for "' + model + '" (' + status + '). With a new model that usually means it is busy or not open to free keys yet, so waiting often does not help.' +
         (next ? ' Press "Use ' + next + ' instead" and the same order goes out on a model that works.' : ' Wait a moment and send again.'),
-      ar: 'أعاد جوجل خطأً من خوادمه للموديل "' + model + '" (' + status + '). مع موديل جديد يعني ذلك عادةً أنه مشغول أو غير مفتوح للمفاتيح المجانية بعد، لذا الانتظار غالباً لا يفيد.' +
-        (next ? ' اضغط "Use ' + next + ' instead" ليُرسل نفس الطلب على موديل يعمل.' : ' انتظر قليلاً ثم أرسل مرة أخرى.'),
+      ar: 'جوجل رجّع خطأ من سيرفراته للموديل "' + model + '" (' + status + '). مع موديل جديد ده غالباً معناه إنه مشغول أو لسه مش مفتوح للمفاتيح المجانية، فالاستنى غالباً مش هيفيد.' +
+        (next ? ' دوس "Use ' + next + ' instead" وهيبعت نفس الطلب على موديل شغال.' : ' استنى شوية وبعدها ابعت تاني.'),
       raw: 'HTTP ' + status + '\n' + (raw || detail),
       action: next ? 'switchmodel' : '',
       model: next || ''
@@ -719,7 +760,7 @@ function explain(err) {
   }
   return {
     en: 'Google returned an error. The technical text is under "Technical details".',
-    ar: 'أعاد جوجل خطأ. النص التقني موجود تحت "Technical details".',
+    ar: 'جوجل رجّع خطأ. النص التقني تحت "Technical details".',
     raw: (status ? 'HTTP ' + status + '\n' : '') + (raw || detail)
   };
 }
@@ -774,12 +815,12 @@ function whyUnusable(err) {
 }
 
 function whyUnusableAr(err) {
-  if (!err) return 'غير متاح';
-  if (err.httpStatus === 503) return 'محمّل بالأكثر من طاقته عند جوجل الآن';
-  if (err.httpStatus === 429) return 'انتهت حصته لهذا المفتاح';
-  if (err.httpStatus === 404) return 'غير متاح لهذا المفتاح';
-  if (err.httpStatus >= 500) return 'يعيد خطأً من خوادم جوجل';
-  return 'غير متاح';
+  if (!err) return 'مش متاح';
+  if (err.httpStatus === 503) return 'مشغول جداً عند جوجل دلوقتي';
+  if (err.httpStatus === 429) return 'الحصة بتاعته خلصت للمفتاح ده';
+  if (err.httpStatus === 404) return 'مش متاح للمفتاح ده';
+  if (err.httpStatus >= 500) return 'بيرجّع خطأ من سيرفرات جوجل';
+  return 'مش متاح';
 }
 
 function textFromPayload(payload) {
@@ -837,10 +878,15 @@ async function oneRequest(model, contents, onDelta, stream) {
     if (e && e.name === 'AbortError') {
       if (userStopped) {
         throw userError('You stopped this request. Nothing was lost: your order is still in the conversation, so press Try again when you want it.',
-          'أوقفت هذا الطلب. لم يضع شيء: طلبك ما زال في المحادثة، اضغط Try again عندما تريده.');
+          'انت وقفت الطلب. مفيش حاجة ضاعت: طلبك لسه في المحادثة، دوس Try again وقت ما تحب.');
+      }
+      if (pageUnloading) {
+        throw userError('You reloaded or closed the page while it was still writing, so the request was cut off. Your order is still above: press Send again to get the answer.',
+          'انت عملت ريفريش أو قفلت الصفحة وهي لسه بتكتب، فالطلب اتقطع. طلبك لسه فوق: دوس إرسال تاني عشان ييجي الرد.',
+          'The page was reloaded before the answer finished.');
       }
       throw userError('Google did not answer within five minutes, so the request was stopped. Try again; if it repeats, send a shorter order.',
-        'جوجل لم يرد خلال خمس دقائق فأُوقف الطلب. حاول مرة أخرى، وإذا تكرر ذلك أرسل طلباً أقصر.');
+        'جوجل ماردش خلال خمس دقايق فوقفت الطلب. جرب تاني، ولو اتكرر ابعت طلب أقصر.');
     }
     throw e;
   }
@@ -902,7 +948,7 @@ async function oneRequest(model, contents, onDelta, stream) {
       let json;
       try { json = await res.json(); } catch (e) {
         throw userError('Google replied with something that is not a JSON answer, so nothing could be read. Try again.',
-          'رد جوجل بشيء ليس إجابة JSON فلم نستطع قراءته. حاول مرة أخرى.');
+          'رد جوجل بحاجة مش JSON فمعرفناش نقراه. جرب تاني.');
       }
       sawChunk = true;
       handle(json);
@@ -915,25 +961,25 @@ async function oneRequest(model, contents, onDelta, stream) {
   if (!full.trim()) {
     if (blocked) {
       throw userError('Google blocked this order (' + blocked + '). Rephrase it without anything that looks like harmful content.',
-        'جوجل حجب هذا الطلب (' + blocked + '). أعد صياغته بدون أي محتوى يبدو ضاراً.');
+        'جوجل حجب الطلب ده (' + blocked + '). أعد صياغته من غير أي محتوى يبان ضار.');
     }
     if (finish === 'MAX_TOKENS') {
       throw userError('Google stopped before writing any code: the order used up the whole answer budget. Send a shorter order, or pick a bigger model in Settings.',
-        'جوجل توقف قبل كتابة أي كود لأن الطلب استهلك كل مساحة الإجابة. أرسل طلباً أقصر أو اختر موديلاً أكبر من الإعدادات.');
+        'جوجل وقف قبل ما يكتب أي كود لأن الطلب خد كل مساحة الإجابة. ابعت طلب أقصر أو اختار موديل أكبر من الإعدادات.');
     }
     if (finish === 'SAFETY' || finish === 'PROHIBITED_CONTENT' || finish === 'RECITATION') {
       throw userError('Google refused to answer this order (' + finish + '). Rephrase it and try again.',
-        'جوجل رفض الإجابة على هذا الطلب (' + finish + '). أعد صياغته وحاول مرة أخرى.');
+        'جوجل رفض يجاوب على الطلب ده (' + finish + '). أعد صياغته وجرب تاني.');
     }
     if (!sawChunk) {
       throw userError('Google accepted the request but sent nothing back, which usually means the connection dropped. Send again.',
-        'جوجل قبل الطلب لكنه لم يرسل شيئاً، وهذا يعني عادةً أن الاتصال انقطع. أرسل مرة أخرى.');
+        'جوجل قبل الطلب بس مابعتش حاجة، وده غالباً معناه إن الاتصال قطع. ابعت تاني.');
     }
     throw userError('Google finished without any text' + (finish ? ' (' + finish + ')' : '') + '. Try again, or pick another model in Settings.',
-      'جوجل انتهى بدون أي نص' + (finish ? ' (' + finish + ')' : '') + '. حاول مرة أخرى أو اختر موديلاً آخر من الإعدادات.');
+      'جوجل خلص من غير أي نص' + (finish ? ' (' + finish + ')' : '') + '. جرب تاني أو اختار موديل تاني من الإعدادات.');
   }
   if (finish === 'MAX_TOKENS') {
-    full += '\n\n---\n**This answer was cut off: it reached the model\'s output limit.** Send "continue" to get the rest, or pick a bigger model in Settings.\n\n**تم قطع الإجابة لأنها وصلت إلى حد المخرجات.** أرسل "continue" لبقية الكود، أو اختر موديلاً أكبر من الإعدادات.';
+    full += '\n\n---\n**This answer was cut off: it reached the model\'s output limit.** Send "continue" to get the rest, or pick a bigger model in Settings.\n\n**الإجابة اتقطعت لأنها وصلت لحد المخرجات.** ابعت "continue" لبقية الكود، أو اختار موديل أكبر من الإعدادات.';
   }
   return full;
 }
@@ -948,7 +994,7 @@ async function withTransport(model, contents, onDelta) {
     onDelta('');
     setSendStatus('warn',
       '"' + model + '" is ' + whyUnusable(err) + ' (' + err.httpStatus + '). Asking the same model again without live streaming…',
-      '"' + model + '" ' + whyUnusableAr(err) + ' (' + err.httpStatus + '). أعيد الطلب على نفس الموديل بدون بث مباشر…');
+      '"' + model + '" ' + whyUnusableAr(err) + ' (' + err.httpStatus + '). هعيد الطلب على نفس الموديل من غير بث مباشر…');
     return await oneRequest(model, contents, onDelta, false);
   }
 }
@@ -956,11 +1002,11 @@ async function withTransport(model, contents, onDelta) {
 async function callGemini(conv, onDelta) {
   if (!apiKey) {
     throw userError('No API key saved. Open Settings, paste your Gemini key and press "Save key & load models".',
-      'لا يوجد مفتاح API محفوظ. افتح الإعدادات والصق مفتاح Gemini ثم اضغط "Save key & load models".');
+      'مفيش مفتاح API محفوظ. افتح الإعدادات والصق مفتاح Gemini ودوس "Save key & load models".');
   }
   if (!state.settings.model) {
     throw userError('No model chosen yet. Open Settings and press "Refresh model list", then pick a model.',
-      'لم يتم اختيار موديل بعد. افتح الإعدادات واضغط "Refresh model list" ثم اختر موديلاً.');
+      'لسه مفيش موديل متختار. افتح الإعدادات ودوس "Refresh model list" واختار موديل.');
   }
 
   const contents = conv.messages
@@ -968,13 +1014,13 @@ async function callGemini(conv, onDelta) {
     .filter(m => m.content && m.content.trim())
     .map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
   if (!contents.length) {
-    throw userError('There is nothing to send yet.', 'لا يوجد شيء لإرساله بعد.');
+    throw userError('There is nothing to send yet.', 'مفيش حاجة تتبعت لسه.');
   }
 
   const models = candidateModels();
   if (!models.length) {
     throw userError('The model list is empty. Open Settings and press "Refresh model list".',
-      'قائمة الموديلات فارغة. افتح الإعدادات واضغط "Refresh model list".');
+      'قائمة الموديلات فاضية. افتح الإعدادات ودوس "Refresh model list".');
   }
 
   let lastErr = null;
@@ -985,13 +1031,13 @@ async function callGemini(conv, onDelta) {
     if (i > 0) {
       setSendStatus('warn',
         'The model "' + models[0] + '" did not work for this key. Trying "' + model + '" instead…',
-        'الموديل "' + models[0] + '" لم يعمل مع هذا المفتاح. أجرّب "' + model + '" بدلاً منه…');
+        'الموديل "' + models[0] + '" ماشتغلش مع المفتاح ده. بجرب "' + model + '" بداله…');
       onDelta('');
     }
     try {
       const text = await withTransport(model, contents, onDelta);
       usedModel = model;
-      setSendStatus('ok', 'Answer received from ' + model + '.', 'تم استلام الرد من ' + model + '.');
+      setSendStatus('ok', 'Answer received from ' + model + '.', 'وصل الرد من ' + model + '.');
       if (state.settings.model !== model) {
         state.settings.model = model;
         saveAll();
@@ -1014,7 +1060,7 @@ async function callGemini(conv, onDelta) {
       const nextModel = remaining[0];
       setSendStatus('warn',
         '"' + model + '" is ' + whyUnusable(err) + ' (' + reasonOf(err) + '). Switching to "' + nextModel + '" and sending the same order again.',
-        '"' + model + '" ' + whyUnusableAr(err) + ' (' + reasonOf(err) + '). أحوّل إلى "' + nextModel + '" وأرسل نفس الطلب مرة أخرى.');
+        '"' + model + '" ' + whyUnusableAr(err) + ' (' + reasonOf(err) + '). بحوّل إلى "' + nextModel + '" وببعت نفس الطلب تاني.');
     }
   }
   throw lastErr;
@@ -1172,7 +1218,7 @@ function saveSkills() {
   } catch (e) {
     setSkillStatus('bad',
       'This browser refused to save the skill (storage full or blocked). Remove a skill and try again.',
-      'رفض هذا المتصفح حفظ المهارة (المساحة ممتلئة أو التخزين محجوب). احذف مهارة وحاول مرة أخرى.');
+      'المتصفح رفض يحفظ المهارة (المساحة مليانة أو التخزين محجوب). امسح مهارة وجرب تاني.');
     return false;
   }
 }
@@ -1261,7 +1307,7 @@ function renderSkills() {
     const on = document.createElement('button');
     on.type = 'button';
     on.className = 'code-btn' + (s.enabled === false ? '' : ' on');
-    on.textContent = s.enabled === false ? 'Off · معطّلة' : 'On · مفعّلة';
+    on.textContent = s.enabled === false ? 'Off · مقفولة' : 'On · شغالة';
     on.title = 'Turn this skill on or off';
     on.addEventListener('click', function () {
       s.enabled = (s.enabled === false);
@@ -1269,7 +1315,7 @@ function renderSkills() {
       renderSkills();
       setSkillStatus('ok',
         '"' + (s.name || 'untitled') + '" is now ' + (s.enabled === false ? 'off, so it is not sent with orders.' : 'on, so it is sent with every order.'),
-        '"' + (s.name || 'untitled') + '" ' + (s.enabled === false ? 'معطّلة ولن تُرسل مع الطلبات.' : 'مفعّلة وستُرسل مع كل طلب.'));
+        '"' + (s.name || 'untitled') + '" ' + (s.enabled === false ? 'مقفولة ومش هتتبعت مع الطلبات.' : 'شغالة وهتتبعت مع كل طلب.'));
     });
 
     row.appendChild(left);
@@ -1283,7 +1329,7 @@ function renderSkills() {
         skills.splice(i, 1);
         saveSkills();
         renderSkills();
-        setSkillStatus('ok', 'Skill deleted.', 'تم حذف المهارة.');
+        setSkillStatus('ok', 'Skill deleted.', 'المهارة اتمسحت.');
       });
       row.appendChild(del);
     }
@@ -1295,12 +1341,12 @@ function addSkill(name, text, source) {
   const t = String(text || '').replace(/^\s+|\s+$/g, '');
   if (!t) {
     setSkillStatus('bad', 'There is no text in that skill, so nothing was saved.',
-      'لا يوجد نص في هذه المهارة فلم يُحفظ شيء.');
+      'مفيش نص في المهارة دي فمفيش حاجة اتحفظت.');
     return false;
   }
   if (t.length > 200000) {
     setSkillStatus('bad', 'That skill is ' + t.length.toLocaleString() + ' characters, which is more than one skill should be (limit 200,000). Split it.',
-      'هذه المهارة ' + t.length.toLocaleString() + ' حرفاً، وهي أكثر من الحد (200,000). قسّمها.');
+      'المهارة دي ' + t.length.toLocaleString() + ' حرف، وده أكتر من الحد (200,000). قسّمها.');
     return false;
   }
   const label = String(name || '').replace(/^\s+|\s+$/g, '') || ('Skill ' + (skills.length + 1));
@@ -1309,7 +1355,7 @@ function addSkill(name, text, source) {
   renderSkills();
   setSkillStatus('ok',
     'Saved "' + label + '" (' + t.length.toLocaleString() + ' characters). It is added to every order from now on.',
-    'تم حفظ "' + label + '" (' + t.length.toLocaleString() + ' حرفاً). تُضاف إلى كل طلب من الآن.');
+    'تم حفظ "' + label + '" (' + t.length.toLocaleString() + ' حرف). هتتضاف لكل طلب من دلوقتي.');
   return true;
 }
 
@@ -1339,29 +1385,29 @@ async function loadSkillFromUrl() {
   if (!raw) {
     setSkillStatus('bad',
       'That does not look like a link. Paste a raw.githubusercontent.com file link, or a github.com file page link.',
-      'هذا لا يبدو رابطاً. الصق رابط ملف من raw.githubusercontent.com أو صفحة ملف على github.com.');
+      'ده مش شكله رابط. الصق رابط ملف من raw.githubusercontent.com أو صفحة ملف على github.com.');
     return;
   }
-  setSkillStatus('info', 'Loading ' + raw + ' …', 'جارٍ تحميل ' + raw + ' …');
+  setSkillStatus('info', 'Loading ' + raw + ' …', 'بتحمّل ' + raw + ' …');
   let res;
   try {
     res = await fetch(raw, { cache: 'no-store' });
   } catch (e) {
     setSkillStatus('bad',
       'The browser could not reach that link. Check the connection, or copy the file text and paste it instead.',
-      'لم يستطع المتصفح الوصول إلى الرابط. تأكد من الاتصال، أو انسخ نص الملف والصقه بدلاً منه.');
+      'المتصفح مش قادر يوصل للرابط. اتأكد من النت، أو انسخ نص الملف والصقه بداله.');
     return;
   }
   if (!res.ok) {
     setSkillStatus('bad',
       'That link answered ' + res.status + '. Use the raw file link (raw.githubusercontent.com) rather than a repository page.',
-      'أعاد الرابط ' + res.status + '. استخدم رابط الملف الخام (raw.githubusercontent.com) بدل صفحة المستودع.');
+      'الرابط رجّع ' + res.status + '. استخدم رابط الملف الخام (raw.githubusercontent.com) بدل صفحة المستودع.');
     return;
   }
   let text = '';
   try { text = await res.text(); } catch (e) {
     setSkillStatus('bad', 'The link answered but the text could not be read. Try the raw link again.',
-      'أعاد الرابط استجابة لكن تعذر قراءة النص. جرّب رابط raw مرة أخرى.');
+      'الرابط رجّع رد بس معرفناش نقرا النص. جرب رابط raw تاني.');
     return;
   }
   if (addSkill(nameFromSkillUrl(raw), text, raw)) field.value = '';
@@ -1373,7 +1419,7 @@ async function addSkillFromFile(file) {
   if (['.md', '.markdown', '.txt'].indexOf(ext) < 0) {
     setSkillStatus('bad',
       '"' + file.name + '" is not a skill file. Attach a .md, .markdown or .txt file.',
-      '"' + file.name + '" ليس ملف مهارة. أرفق ملف .md أو .markdown أو .txt.');
+      '"' + file.name + '" مش ملف مهارة. أرفق ملف .md أو .markdown أو .txt.');
     return;
   }
   if (file.size > 2000000) {
@@ -1386,7 +1432,7 @@ async function addSkillFromFile(file) {
   try { text = await readFileText(file); } catch (e) {
     setSkillStatus('bad',
       '"' + file.name + '" could not be read by the browser. Try attaching it again.',
-      'لم يستطع المتصفح قراءة الملف "' + file.name + '". حاول إرفاقه مرة أخرى.');
+      'المتصفح مش قادر يقرا الملف "' + file.name + '". جرب ترفقه تاني.');
     return;
   }
   addSkill(file.name.replace(/\.(md|markdown|txt)$/i, ''), text, 'file: ' + file.name);
@@ -1422,13 +1468,13 @@ async function handleFiles(list) {
     if (OK_EXT.indexOf(ext) < 0) {
       setSendStatus('bad',
         '"' + f.name + '" is not a code file, so it was not attached. Attach .mq4, .mq5, .mqh or .txt.',
-        'الملف "' + f.name + '" ليس ملف كود فلم يُرفق. أرفق ملف .mq4 أو .mq5 أو .mqh أو .txt.');
+        'الملف "' + f.name + '" مش ملف كود فمترفقتش. أرفق ملف .mq4 أو .mq5 أو .mqh أو .txt.');
       continue;
     }
     if (f.size > MAX_FILE) {
       setSendStatus('bad',
         '"' + f.name + '" is ' + Math.round(f.size / 1024) + ' KB, which is too large for one message (limit 1.5 MB). Split the file and attach the parts.',
-        'الملف "' + f.name + '" حجمه ' + Math.round(f.size / 1024) + ' كيلوبايت وهو أكبر من الحد (1.5 ميجابايت). قسّم الملف وأرفق الأجزاء.');
+        'الملف "' + f.name + '" حجمه ' + Math.round(f.size / 1024) + ' كيلوبايت وده أكبر من الحد (1.5 ميجابايت). قسّم الملف وأرفق الأجزاء.');
       continue;
     }
     try {
@@ -1436,7 +1482,7 @@ async function handleFiles(list) {
       if (!text || !text.trim()) {
         setSendStatus('bad',
           '"' + f.name + '" is empty, so there is nothing in it to send.',
-          'الملف "' + f.name + '" فارغ فلا يوجد فيه ما يُرسل.');
+          'الملف "' + f.name + '" فاضي فمفيش فيه حاجة تتبعت.');
         continue;
       }
       attached.push({ name: f.name, size: f.size, text: text });
@@ -1444,7 +1490,7 @@ async function handleFiles(list) {
     } catch (e) {
       setSendStatus('bad',
         '"' + f.name + '" could not be read by the browser. Try attaching it again.',
-        'لم يستطع المتصفح قراءة الملف "' + f.name + '". حاول إرفاقه مرة أخرى.');
+        'المتصفح مش قادر يقرا الملف "' + f.name + '". جرب ترفقه تاني.');
     }
   }
   renderAttachments();
@@ -1452,7 +1498,7 @@ async function handleFiles(list) {
   if (added) {
     setSendStatus('ok',
       added + ' file(s) attached, ' + attachedChars().toLocaleString() + ' characters in total. The whole text goes with your order.',
-      'تم إرفاق ' + added + ' ملف، ' + attachedChars().toLocaleString() + ' حرفاً في المجموع. يُرسل النص كله مع طلبك.');
+      'اترفق ' + added + ' ملف، ' + attachedChars().toLocaleString() + ' حرف في المجموع. النص كله هيتضمن مع طلبك.');
   }
 }
 
@@ -1488,7 +1534,7 @@ function renderAttachments() {
       updateCharCount();
       setSendStatus('info',
         attached.length ? attached.length + ' file(s) still attached.' : 'File removed. Nothing attached now.',
-        attached.length ? 'ما زال ' + attached.length + ' ملف مرفقاً.' : 'تم حذف الملف. لا يوجد ملف مرفق الآن.');
+        attached.length ? 'لسه ' + attached.length + ' ملف مرفق.' : 'الملف اتمسح. مفيش ملف مرفق دلوقتي.');
     });
     row.appendChild(name);
     row.appendChild(count);
@@ -1543,20 +1589,20 @@ function updateCharCount() {
 async function send() {
   if (busy) {
     setSendStatus('warn', 'Still waiting for the previous answer. Give it a moment.',
-      'ما زلت أنتظر الرد السابق. انتظر لحظة.');
+      'لسه مستني الرد اللي قبله. استنى لحظة.');
     return;
   }
   const text = composeOrder();
   if (!text) {
     setSendStatus('warn', 'Type or paste the order first, or attach a file, then press Send.',
-      'اكتب الطلب أو الصقه أولاً، أو أرفق ملفاً، ثم اضغط إرسال.');
+      'اكتب الطلب أو الصقه الأول، أو أرفق ملف، وبعدها دوس إرسال.');
     els.input.focus();
     return;
   }
   const conv = activeConv();
   if (!conv) {
     setSendStatus('bad', 'No conversation is open. Press "+ New order" and try again.',
-      'لا توجد محادثة مفتوحة. اضغط "+ New order" وحاول مرة أخرى.');
+      'مفيش محادثة مفتوحة. دوس "+ New order" وجرب تاني.');
     return;
   }
   if (!apiKey) {
@@ -1568,17 +1614,17 @@ async function send() {
   }
   if (!state.settings.model) {
     setSendStatus('info', 'No model chosen yet, so I am loading the model list from Google first…',
-      'لم يتم اختيار موديل بعد، لذا أحمّل قائمة الموديلات من جوجل أولاً…');
+      'لسه مفيش موديل متختار، فهحمّل قائمة الموديلات من جوجل الأول…');
     const ok = await loadModels(false);
     if (!ok || !state.settings.model) {
       setSendStatus('bad', 'Google did not give a usable model for this key, so nothing was sent. Open Settings and press "Refresh model list".',
-        'جوجل لم يعطِ موديلاً صالحاً لهذا المفتاح فلم يُرسل شيء. افتح الإعدادات واضغط "Refresh model list".');
+        'جوجل ماداش موديل صالح للمفتاح ده فمفيش حاجة اتبعتت. افتح الإعدادات ودوس "Refresh model list".');
       return;
     }
   }
   if (text.length > 900000) {
     setSendStatus('bad', 'This order is ' + text.length.toLocaleString() + ' characters, which is more than one request can carry. Nothing was sent. Split it into two messages.',
-      'هذا الطلب ' + text.length.toLocaleString() + ' حرفاً، وهو أكثر من أن تحمله رسالة واحدة. لم يُرسل شيء. قسّمه على رسالتين.');
+      'الطلب ده ' + text.length.toLocaleString() + ' حرف، وده أكتر من إن رسالة واحدة تشيله. مفيش حاجة اتبعتت. قسّمه على رسالتين.');
     return;
   }
 
@@ -1613,7 +1659,7 @@ async function runTurn(conv) {
     const secs = Math.round((Date.now() - started) / 1000);
     setSendStatus('info',
       'Waiting for Google (' + modelNow + '), ' + secs + 's so far. A long order can take a minute.',
-      'في انتظار جوجل (' + modelNow + ')، مرت ' + secs + ' ثانية. الطلب الطويل قد يستغرق دقيقة.');
+      'مستني جوجل (' + modelNow + ')، عدّت ' + secs + ' ثواني. الطلب الطويل ممكن ياخد دقيقة.');
   }, 1000);
 
   try {
@@ -1635,11 +1681,11 @@ async function runTurn(conv) {
     const used = usedModel || state.settings.model;
     setSendStatus('ok',
       'Answer received from ' + used + ' in ' + secs + 's.',
-      'تم استلام الرد من ' + used + ' خلال ' + secs + ' ثانية.');
+      'وصل الرد من ' + used + ' في ' + secs + ' ثواني.');
   } catch (err) {
     const info = explain(err);
     if (placeholder) conv.messages = conv.messages.filter(m => m !== placeholder);
-    conv.messages.push({ role: 'error', content: info.raw || info.en, en: info.en, ar: info.ar, action: info.action || '', model: info.model || '', ts: Date.now() });
+    conv.messages.push({ role: 'error', content: info.raw || info.en, en: info.en, ar: info.ar, head: info.head || '', action: info.action || '', model: info.model || '', ts: Date.now() });
     saveAll();
     setSendStatus('bad', info.en, info.ar);
   } finally {
@@ -1654,7 +1700,7 @@ async function runTurn(conv) {
       scrollDown();
     } catch (e) {
       setSendStatus('bad', 'The page could not redraw the conversation: ' + (e && e.message ? e.message : e),
-        'لم تستطع الصفحة إعادة رسم المحادثة: ' + (e && e.message ? e.message : e));
+        'الصفحة معرفتش تعيد رسم المحادثة: ' + (e && e.message ? e.message : e));
     }
     els.input.focus();
   }
@@ -1899,7 +1945,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!busy) return;
       userStopped = true;
       if (currentAbort) currentAbort.abort();
-      setSendStatus('warn', 'Stopping…', 'جارٍ الإيقاف…');
+      setSendStatus('warn', 'Stopping…', 'بوقف…');
     });
   }
   els.input.addEventListener('keydown', ev => {
@@ -1926,7 +1972,7 @@ document.addEventListener('DOMContentLoaded', () => {
       c2.messages = c2.messages.filter(function (x) { return !(x.role === 'error' && x.action === 'switchmodel'); });
       saveAll();
       renderMessages();
-      setSendStatus('info', 'Switched to ' + want + '. Sending the same order again…', 'تم التحويل إلى ' + want + '. إعادة إرسال نفس الطلب…');
+      setSendStatus('info', 'Switched to ' + want + '. Sending the same order again…', 'اتحوّل إلى ' + want + '. هبعت نفس الطلب تاني…');
       await runTurn(c2);
       return;
     }
@@ -1966,7 +2012,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const msg = (ev && ev.message) ? ev.message : 'unknown error';
     setSendStatus('bad',
       'The page hit a JavaScript error: ' + msg + '. Reload the page (Ctrl+Shift+R / pull down to refresh).',
-      'حدث خطأ في الصفحة: ' + msg + '. أعد تحميل الصفحة.');
+      'حصل خطأ في الصفحة: ' + msg + '. اعمل ريفريش للصفحة.');
   });
 
   window.addEventListener('unhandledrejection', ev => {
@@ -1974,10 +2020,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const msg = (r && (r.message || String(r))) || 'unknown error';
     setSendStatus('bad',
       'A background step failed: ' + msg + '. Try again, or reload the page.',
-      'فشل خطوة في الخلفية: ' + msg + '. حاول مرة أخرى أو أعد تحميل الصفحة.');
+      'خطوة في الخلفية فشلت: ' + msg + '. جرب تاني أو اعمل ريفريش للصفحة.');
   });
 
   window.addEventListener('beforeunload', saveAll);
+  window.addEventListener('beforeunload', () => { pageUnloading = true; });
+  window.addEventListener('pagehide', () => { pageUnloading = true; saveAll(); });
 
   refreshComposerStatus();
 
