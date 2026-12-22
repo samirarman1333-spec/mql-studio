@@ -777,7 +777,7 @@ function reasonOf(err) {
 
 async function oneRequest(model, contents, onDelta, stream) {
   const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + skillsBlock() }] },
     contents,
     generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 32768 }
   };
@@ -978,6 +978,222 @@ async function callGemini(conv, onDelta) {
   throw lastErr;
 }
 
+
+/* ----------------------------- skills ----------------------------- */
+
+const LS_SKILLS = 'mqlstudio.skills.v1';
+let skills = [];
+
+function loadSkills() {
+  try {
+    const raw = localStorage.getItem(LS_SKILLS);
+    const arr = raw ? JSON.parse(raw) : [];
+    skills = Array.isArray(arr) ? arr.filter(s => s && typeof s.text === 'string') : [];
+  } catch (e) {
+    skills = [];
+  }
+}
+
+function saveSkills() {
+  try {
+    localStorage.setItem(LS_SKILLS, JSON.stringify(skills));
+    return true;
+  } catch (e) {
+    setSkillStatus('bad',
+      'This browser refused to save the skill (storage full or blocked). Remove a skill and try again.',
+      'رفض هذا المتصفح حفظ المهارة (المساحة ممتلئة أو التخزين محجوب). احذف مهارة وحاول مرة أخرى.');
+    return false;
+  }
+}
+
+function skillId() {
+  return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+function setSkillStatus(kind, en, ar) {
+  const el = document.getElementById('skillStatus');
+  if (!el) return;
+  if (!en) { el.hidden = true; el.textContent = ''; el.className = 'status'; return; }
+  el.hidden = false;
+  el.className = 'status ' + (kind || '');
+  el.innerHTML = '<div class="ss-en">' + escapeHtml(en) + '</div>' +
+    (ar ? '<div class="ss-ar" dir="rtl" lang="ar">' + escapeHtml(ar) + '</div>' : '');
+}
+
+/* The enabled skills, worded as binding rules, appended to the house rules. */
+function skillsBlock() {
+  const on = skills.filter(s => s.enabled !== false && s.text && s.text.trim());
+  if (!on.length) return '';
+  const out = ['',
+    '--- SKILLS THE USER HAS LOADED ---',
+    'The user has loaded the following skills into this tool. Treat every line as a binding rule that applies to this answer, on top of the house rules above. They never override the house rules; where a skill is silent, the house rules stand.',
+    ''];
+  on.forEach(function (s) {
+    out.push('### Skill: ' + (s.name || 'untitled'));
+    out.push(s.text.trim());
+    out.push('');
+  });
+  out.push('--- END SKILLS ---');
+  return out.join('\n');
+}
+
+function renderSkills() {
+  const box = document.getElementById('skillList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!skills.length) {
+    const d = document.createElement('div');
+    d.className = 'fine';
+    d.textContent = 'No skills loaded yet. Nothing is added to your orders. · لا توجد مهارات محمّلة بعد.';
+    box.appendChild(d);
+    return;
+  }
+  skills.forEach(function (s, i) {
+    const row = document.createElement('div');
+    row.className = 'skill-row';
+    const left = document.createElement('div');
+    left.className = 'skill-left';
+    const name = document.createElement('div');
+    name.className = 'skill-name';
+    name.textContent = s.name || 'untitled';
+    const meta = document.createElement('div');
+    meta.className = 'skill-meta';
+    meta.textContent = s.text.length.toLocaleString() + ' characters' + (s.source && s.source !== 'pasted' ? ' · ' + s.source : '');
+    left.appendChild(name);
+    left.appendChild(meta);
+
+    const on = document.createElement('button');
+    on.type = 'button';
+    on.className = 'code-btn' + (s.enabled === false ? '' : ' on');
+    on.textContent = s.enabled === false ? 'Off · معطّلة' : 'On · مفعّلة';
+    on.title = 'Turn this skill on or off';
+    on.addEventListener('click', function () {
+      s.enabled = (s.enabled === false);
+      saveSkills();
+      renderSkills();
+      setSkillStatus('ok',
+        '"' + (s.name || 'untitled') + '" is now ' + (s.enabled === false ? 'off, so it is not sent with orders.' : 'on, so it is sent with every order.'),
+        '"' + (s.name || 'untitled') + '" ' + (s.enabled === false ? 'معطّلة ولن تُرسل مع الطلبات.' : 'مفعّلة وستُرسل مع كل طلب.'));
+    });
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'code-btn';
+    del.textContent = 'Delete · حذف';
+    del.addEventListener('click', function () {
+      skills.splice(i, 1);
+      saveSkills();
+      renderSkills();
+      setSkillStatus('ok', 'Skill deleted.', 'تم حذف المهارة.');
+    });
+
+    row.appendChild(left);
+    row.appendChild(on);
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+
+function addSkill(name, text, source) {
+  const t = String(text || '').replace(/^\s+|\s+$/g, '');
+  if (!t) {
+    setSkillStatus('bad', 'There is no text in that skill, so nothing was saved.',
+      'لا يوجد نص في هذه المهارة فلم يُحفظ شيء.');
+    return false;
+  }
+  if (t.length > 200000) {
+    setSkillStatus('bad', 'That skill is ' + t.length.toLocaleString() + ' characters, which is more than one skill should be (limit 200,000). Split it.',
+      'هذه المهارة ' + t.length.toLocaleString() + ' حرفاً، وهي أكثر من الحد (200,000). قسّمها.');
+    return false;
+  }
+  const label = String(name || '').replace(/^\s+|\s+$/g, '') || ('Skill ' + (skills.length + 1));
+  skills.push({ id: skillId(), name: label, text: t, enabled: true, source: source || 'pasted', addedAt: Date.now() });
+  if (!saveSkills()) { skills.pop(); renderSkills(); return false; }
+  renderSkills();
+  setSkillStatus('ok',
+    'Saved "' + label + '" (' + t.length.toLocaleString() + ' characters). It is added to every order from now on.',
+    'تم حفظ "' + label + '" (' + t.length.toLocaleString() + ' حرفاً). تُضاف إلى كل طلب من الآن.');
+  return true;
+}
+
+/* raw.githubusercontent.com must work; a github.com blob page is converted too. */
+function rawSkillUrl(input) {
+  const u = String(input || '').replace(/^\s+|\s+$/g, '');
+  if (!u) return '';
+  if (/^https?:\/\/raw\.githubusercontent\.com\//i.test(u)) return u;
+  let m = u.match(/^https?:\/\/github\.com\/([^\/]+)\/([^\/]+)\/blob\/([^\/]+)\/(.+)$/i);
+  if (m) return 'https://raw.githubusercontent.com/' + m[1] + '/' + m[2] + '/' + m[3] + '/' + m[4];
+  m = u.match(/^https?:\/\/github\.com\/([^\/]+)\/([^\/]+)\/?$/i);
+  if (m) return 'https://raw.githubusercontent.com/' + m[1] + '/' + m[2] + '/HEAD/README.md';
+  if (/^https?:\/\//i.test(u)) return u;
+  return '';
+}
+
+function nameFromSkillUrl(raw) {
+  const parts = String(raw).split('/');
+  const last = parts[parts.length - 1] || 'skill';
+  return decodeURIComponent(last).replace(/\.(md|markdown|txt)$/i, '');
+}
+
+async function loadSkillFromUrl() {
+  const field = document.getElementById('skillUrl');
+  if (!field) return;
+  const raw = rawSkillUrl(field.value);
+  if (!raw) {
+    setSkillStatus('bad',
+      'That does not look like a link. Paste a raw.githubusercontent.com file link, or a github.com file page link.',
+      'هذا لا يبدو رابطاً. الصق رابط ملف من raw.githubusercontent.com أو صفحة ملف على github.com.');
+    return;
+  }
+  setSkillStatus('info', 'Loading ' + raw + ' …', 'جارٍ تحميل ' + raw + ' …');
+  let res;
+  try {
+    res = await fetch(raw, { cache: 'no-store' });
+  } catch (e) {
+    setSkillStatus('bad',
+      'The browser could not reach that link. Check the connection, or copy the file text and paste it instead.',
+      'لم يستطع المتصفح الوصول إلى الرابط. تأكد من الاتصال، أو انسخ نص الملف والصقه بدلاً منه.');
+    return;
+  }
+  if (!res.ok) {
+    setSkillStatus('bad',
+      'That link answered ' + res.status + '. Use the raw file link (raw.githubusercontent.com) rather than a repository page.',
+      'أعاد الرابط ' + res.status + '. استخدم رابط الملف الخام (raw.githubusercontent.com) بدل صفحة المستودع.');
+    return;
+  }
+  let text = '';
+  try { text = await res.text(); } catch (e) {
+    setSkillStatus('bad', 'The link answered but the text could not be read. Try the raw link again.',
+      'أعاد الرابط استجابة لكن تعذر قراءة النص. جرّب رابط raw مرة أخرى.');
+    return;
+  }
+  if (addSkill(nameFromSkillUrl(raw), text, raw)) field.value = '';
+}
+
+async function addSkillFromFile(file) {
+  if (!file) return;
+  const ext = extOf(file.name);
+  if (['.md', '.markdown', '.txt'].indexOf(ext) < 0) {
+    setSkillStatus('bad',
+      '"' + file.name + '" is not a skill file. Attach a .md, .markdown or .txt file.',
+      '"' + file.name + '" ليس ملف مهارة. أرفق ملف .md أو .markdown أو .txt.');
+    return;
+  }
+  if (file.size > 2000000) {
+    setSkillStatus('bad',
+      '"' + file.name + '" is too large for a skill (limit 2 MB).',
+      '"' + file.name + '" أكبر من حد المهارة (2 ميجابايت).');
+    return;
+  }
+  let text = '';
+  try { text = await readFileText(file); } catch (e) {
+    setSkillStatus('bad',
+      '"' + file.name + '" could not be read by the browser. Try attaching it again.',
+      'لم يستطع المتصفح قراءة الملف "' + file.name + '". حاول إرفاقه مرة أخرى.');
+    return;
+  }
+  addSkill(file.name.replace(/\.(md|markdown|txt)$/i, ''), text, 'file: ' + file.name);
+}
 
 /* --------------------------- attachments -------------------------- */
 
@@ -1436,6 +1652,34 @@ document.addEventListener('DOMContentLoaded', () => {
       fileInput.value = '';
     });
   }
+
+  loadSkills();
+  renderSkills();
+
+  const addSkillBtn = document.getElementById('addSkillText');
+  if (addSkillBtn) {
+    addSkillBtn.addEventListener('click', function () {
+      const nameEl = document.getElementById('skillName');
+      const textEl = document.getElementById('skillText');
+      if (addSkill(nameEl ? nameEl.value : '', textEl ? textEl.value : '', 'pasted')) {
+        if (nameEl) nameEl.value = '';
+        if (textEl) textEl.value = '';
+      }
+    });
+  }
+
+  const skillPick = document.getElementById('pickSkillFile');
+  const skillFile = document.getElementById('skillFileInput');
+  if (skillPick && skillFile) {
+    skillPick.addEventListener('click', function () { skillFile.click(); });
+    skillFile.addEventListener('change', async function () {
+      if (skillFile.files && skillFile.files.length) await addSkillFromFile(skillFile.files[0]);
+      skillFile.value = '';
+    });
+  }
+
+  const skillUrlBtn = document.getElementById('loadSkillUrl');
+  if (skillUrlBtn) skillUrlBtn.addEventListener('click', function () { loadSkillFromUrl(); });
   els.input.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
