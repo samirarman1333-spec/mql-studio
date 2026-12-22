@@ -216,6 +216,7 @@ function selectConversation(id) {
   state.activeId = id;
   saveAll();
   renderSidebar();
+  stickBottom = true;
   renderMessages();
   closeSidebarMobile();
   els.input.focus();
@@ -255,7 +256,7 @@ function renderMessages() {
       const note = document.createElement('div');
       note.className = 'nokey';
       note.innerHTML = '<div class="nk-en"><b>First, save your Gemini API key.</b> It takes a minute: open Settings, paste the key, press "Save key & load models". Nothing can be written until that is done.</div>' +
-        '<div class="nk-ar" dir="rtl" lang="ar"><b>أولاً، احفظ مفتاح Gemini.</b> يستغرق دقيقة: افتح الإعدادات، الصق المفتاح، واضغط "Save key & load models". لا يمكن كتابة أي كود قبل ذلك.</div>' +
+        '<div class="nk-ar" dir="rtl" lang="ar"><b>أول حاجة، احفظ مفتاح Gemini.</b> الموضوع دقيقة: افتح الإعدادات، الصق المفتاح، ودوس "Save key & load models". مفيش أي كود هيتكتب قبل كده.</div>' +
         '<button type="button" class="primary-btn" data-act="opensettings">Open Settings · افتح الإعدادات</button>';
       empty.insertBefore(note, box);
     }
@@ -274,7 +275,7 @@ function renderMessages() {
   wrap.className = 'wrap';
   conv.messages.forEach((m, idx) => wrap.appendChild(messageEl(m, idx)));
   els.messages.appendChild(wrap);
-  els.messages.scrollTop = els.messages.scrollHeight;
+  scrollDown();
 }
 
 function messageEl(m, idx) {
@@ -290,6 +291,12 @@ function messageEl(m, idx) {
     bubble.textContent = m.content;
   } else if (m.role === 'error') {
     bubble.innerHTML = renderErrorBlock(m, idx);
+  } else if (m.pending) {
+    const model = state.settings.model || 'the model';
+    bubble.innerHTML = '<div class="waiting">' +
+      '<span class="waiting-text">Writing with ' + escapeHtml(model) + '… · بكتب بـ ' + escapeHtml(model) + '…</span>' +
+      '<span class="typing"><i></i><i></i><i></i></span>' +
+      '</div>';
   } else {
     bubble.innerHTML = renderRich(m.content);
   }
@@ -301,8 +308,9 @@ function renderErrorBlock(m, idx) {
   const en = m.en || m.content || 'Something went wrong.';
   const ar = m.ar || '';
   const raw = m.content || '';
+  const head = m.head || 'Could not get an answer.';
   return '<div class="err">' +
-    '<div class="err-line"><b>Could not get an answer.</b> ' + escapeHtml(en) + '</div>' +
+    '<div class="err-line"><b>' + escapeHtml(head) + '</b> ' + escapeHtml(en) + '</div>' +
     (ar ? '<div class="err-line ar" dir="rtl" lang="ar">' + escapeHtml(ar) + '</div>' : '') +
     (raw && raw !== en ? '<details class="err-raw"><summary>Technical details</summary><pre>' + escapeHtml(raw) + '</pre></details>' : '') +
     (m.action === 'switchmodel' && m.model
@@ -419,6 +427,32 @@ function refreshKeyState() {
     els.apiKey.placeholder = 'AIza…';
   }
   if (els.sendBtn) els.sendBtn.textContent = apiKey ? 'Send' : 'Save key first';
+}
+
+/* The line under the composer. It has to follow the key, not the page load. */
+function refreshComposerStatus() {
+  if (!apiKey) {
+    setSendStatus('warn',
+      'No API key saved yet, so nothing can be sent. Open Settings (☰ menu, then "Settings & key"), paste your Gemini key and press "Save key & load models".',
+      'لسه مفيش مفتاح API محفوظ، فمفيش حاجة تتبعت. افتح الإعدادات (من ☰ وبعدها "Settings & key")، الصق مفتاح Gemini ودوس "Save key & load models".');
+  } else if (!state.settings.model) {
+    setSendStatus('warn',
+      'Key saved, but no model chosen yet. Open Settings and press "Refresh model list".',
+      'المفتاح محفوظ بس لسه مفيش موديل متختار. افتح الإعدادات ودوس "Refresh model list".');
+  } else {
+    setSendStatus('ok',
+      'Ready. Model: ' + state.settings.model + '. Type an order and press Send.',
+      'جاهز. الموديل: ' + state.settings.model + '. اكتب الطلب ودوس إرسال.');
+  }
+}
+
+/* One place that repaints everything that depends on the key: sidebar, composer
+   line, empty-state note and the Send button. Called after any key or model change. */
+function refreshUi() {
+  refreshKeyState();
+  refreshComposerStatus();
+  const conv = activeConv();
+  if (conv && !conv.messages.length) renderMessages();
 }
 
 function openSettings() {
@@ -550,7 +584,7 @@ async function loadModels(report) {
   state.settings.model = pickDefault(models, state.settings.model);
   saveAll();
   renderModelSelect();
-  refreshKeyState();
+  refreshUi();
   if (report) {
     setStatus('ok', 'Key accepted. ' + models.length + ' models available; using ' + state.settings.model + ' because it is the most widely available flash model on your key. You can change it in the dropdown above.');
   }
@@ -962,7 +996,7 @@ async function callGemini(conv, onDelta) {
         state.settings.model = model;
         saveAll();
         renderModelSelect();
-        refreshKeyState();
+        refreshUi();
       }
       return text;
     } catch (err) {
@@ -1526,14 +1560,9 @@ async function send() {
     return;
   }
   if (!apiKey) {
-    const en = 'No API key saved yet, so nothing can be sent. Open Settings, paste your Gemini key and press "Save key & load models". It takes a minute.';
-    const ar = 'لا يوجد مفتاح API محفوظ بعد فلا يمكن الإرسال. افتح الإعدادات والصق مفتاح Gemini ثم اضغط "Save key & load models". الأمر يستغرق دقيقة.';
-    conv.messages.push({ role: 'error', content: en, en: en, ar: ar, action: 'opensettings', ts: Date.now() });
-    conv.updatedAt = Date.now();
-    saveAll();
-    renderSidebar();
-    renderMessages();
-    setSendStatus('bad', en, ar);
+    setSendStatus('warn',
+      'No API key saved yet, so nothing was sent. I opened Settings: paste your Gemini key and press "Save key & load models", then press Send again.',
+      'لسه مفيش مفتاح API محفوظ، فمفيش حاجة اتبعتت. فتحتلك الإعدادات: الصق مفتاح Gemini ودوس "Save key & load models" وبعدها دوس إرسال تاني.');
     openSettings();
     return;
   }
@@ -1561,6 +1590,7 @@ async function send() {
   renderAttachments();
   autoGrow();
   updateCharCount();
+  stickBottom = true;
   saveAll();
   renderSidebar();
   renderMessages();
@@ -1638,7 +1668,17 @@ function paintLast(text, typing) {
   scrollDown();
 }
 
+/* Follow the answer only while the reader is at the bottom. Scrolling up means
+   they are reading something older, so stop pulling them down. */
+let stickBottom = true;
+function updateStick() {
+  const el = els.messages;
+  if (!el) return;
+  stickBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 90;
+}
+
 function scrollDown() {
+  if (!stickBottom) return;
   els.messages.scrollTop = els.messages.scrollHeight;
 }
 
@@ -1751,6 +1791,8 @@ document.addEventListener('DOMContentLoaded', () => {
   renderMessages();
   renderModelSelect();
   refreshKeyState();
+  refreshComposerStatus();
+  els.messages.addEventListener('scroll', updateStick);
   autoGrow();
 
   document.getElementById('newChat').addEventListener('click', () => {
@@ -1778,8 +1820,9 @@ document.addEventListener('DOMContentLoaded', () => {
     apiKey = value;
     try { localStorage.setItem(LS_KEY, apiKey); } catch (e) { setStatus('bad', 'This browser refused to store the key (storage blocked).'); }
     els.apiKey.value = '';
-    refreshKeyState();
+    refreshUi();
     await loadModels(true);
+    refreshUi();
   });
 
   document.getElementById('clearKey').addEventListener('click', () => {
@@ -1790,7 +1833,7 @@ document.addEventListener('DOMContentLoaded', () => {
     state.settings.models = [];
     state.settings.model = '';
     saveAll();
-    refreshKeyState();
+    refreshUi();
     renderModelSelect();
     setStatus('ok', 'Key removed from this browser.');
   });
@@ -1800,7 +1843,7 @@ document.addEventListener('DOMContentLoaded', () => {
   els.modelSelect.addEventListener('change', () => {
     state.settings.model = els.modelSelect.value;
     saveAll();
-    refreshKeyState();
+    refreshUi();
     setStatus('ok', 'Using ' + state.settings.model + '.');
   });
 
@@ -1936,21 +1979,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   window.addEventListener('beforeunload', saveAll);
 
-  if (!apiKey) {
-    els.sendBtn.textContent = 'Save key first';
-    setSendStatus('warn',
-      'No API key saved yet. Open Settings (bottom left), paste your Gemini key and press "Save key & load models".',
-      'لا يوجد مفتاح API محفوظ بعد. افتح الإعدادات (أسفل اليسار) والصق مفتاح Gemini ثم اضغط "Save key & load models".');
-  } else if (!state.settings.model) {
-    setSendStatus('warn',
-      'Key saved, but no model chosen yet. Open Settings and press "Refresh model list".',
-      'المفتاح محفوظ لكن لم يتم اختيار موديل. افتح الإعدادات واضغط "Refresh model list".');
-  } else {
-    setSendStatus('ok',
-      'Ready. Model: ' + state.settings.model + '. Type an order and press Send.',
-      'جاهز. الموديل: ' + state.settings.model + '. اكتب الطلب واضغط إرسال.');
-  }
+  refreshComposerStatus();
 
   window.__mqlBooted = true;
 });
-
