@@ -21,6 +21,7 @@ const SYSTEM_INSTRUCTION = [
   '5. Be defensive against zero and empty data. No division without a guard.',
   '6. Output the complete file, not a fragment, with a short note on the inputs and how to compile it.',
   '7. State plainly that the code has not been compiled and must be compiled in MetaEditor before use.',
+  '8. Answer in the language the order is written in: an Arabic order gets the Arabic explanation, an English order gets the English explanation. All MQL code, identifiers and code comments stay in English whatever the order language is, so MetaEditor never meets a character it cannot compile.',
   '',
   'HOW TO ANSWER:',
   '- Ask for the target platform (MQL4 or MQL5) only if the order does not make it obvious; otherwise pick the one the order implies and say which you picked.',
