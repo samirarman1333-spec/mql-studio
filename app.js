@@ -1755,7 +1755,9 @@ function scrollDown() {
 
 function autoGrow() {
   els.input.style.height = 'auto';
-  els.input.style.height = Math.min(els.input.scrollHeight, 220) + 'px';
+  const full = els.input.scrollHeight;
+  els.input.style.height = Math.min(full, 220) + 'px';
+  els.input.style.overflowY = full > 220 ? 'auto' : 'hidden';
 }
 
 /* --------------------------- code actions ------------------------- */
