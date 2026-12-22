@@ -325,3 +325,13 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0 6px}
 }
 .stop-btn:hover{background:#4a2a2d;color:#fff}
 .sheet{max-height:calc(100dvh - 60px);overflow-y:auto}
+
+/* ---------- cross-device sync ---------- */
+#syncStatus .ss-en{font-weight:500;line-height:1.5}
+#syncStatus .ss-ar{direction:rtl;text-align:right;margin-top:3px;line-height:1.6}
+.field input[dir="ltr"]{
+  direction:ltr;text-align:left;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12.5px;
+}
+.fine > span[dir="rtl"]{display:block;margin-top:5px;line-height:1.6}
