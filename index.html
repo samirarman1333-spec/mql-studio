@@ -2,11 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com https://raw.githubusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com https://raw.githubusercontent.com https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MQL Studio</title>
 <meta name="description" content="A private workbench for turning client orders into MQL4/MQL5 code with Gemini. Your key stays in your browser.">
-<link rel="stylesheet" href="styles.css?v=24">
+<link rel="stylesheet" href="styles.css?v=25">
 </head>
 <body>
 <div class="app" id="app">
@@ -98,6 +98,40 @@
     <div class="status" id="settingsStatus" hidden></div>
 
     <hr>
+    <h3 class="sub">Cross-device sync · مزامنة بين الأجهزة</h3>
+    <p class="fine">
+      Your conversations are kept in your own private GitHub repo, one file per conversation, so the phone and the laptop see the same work.
+      The token stays in this browser only, exactly like your Gemini key: it is never written into this page, into the repo, or into a link.
+      <br>
+      <span dir="rtl" lang="ar">محادثاتك بتتحفظ في ريبو GitHub خاص بيك، ملف لكل محادثة، فالموبايل واللابتوب بيشوفوا نفس الشغل. التوكن بيفضل في المتصفح ده بس، زي مفتاح Gemini بالظبط: مش بيتكتب في الصفحة ولا في الريبو ولا في أي لينك.</span>
+    </p>
+    <label class="field">
+      <span class="label">GitHub token · توكن GitHub</span>
+      <input type="password" id="syncToken" placeholder="github_pat_…" spellcheck="false" autocomplete="off" dir="ltr">
+    </label>
+    <label class="field">
+      <span class="label">Repo, owner/name · الريبو</span>
+      <input id="syncRepo" placeholder="samirarman1333-spec/Sameer" spellcheck="false" autocomplete="off" dir="ltr">
+    </label>
+    <label class="field">
+      <span class="label">Branch · الفرع</span>
+      <input id="syncBranch" placeholder="main" spellcheck="false" autocomplete="off" dir="ltr">
+    </label>
+    <div class="row">
+      <button class="primary-btn" id="syncConnect" type="button">Connect · اتصال</button>
+      <button class="ghost-btn" id="syncNow" type="button">Sync now · زامن دلوقتي</button>
+      <button class="ghost-btn" id="syncForget" type="button">Forget token · امسح التوكن</button>
+    </div>
+    <div class="status" id="syncStatus" hidden></div>
+    <p class="fine">
+      The repo must be private: a public one would publish your orders. One file per conversation means two devices editing different orders never touch the same file.
+      Deleting a conversation here leaves a small "deleted" marker in the repo so the other device deletes it too instead of bringing it back.
+      If both devices change the same conversation at the same instant, both copies are kept and neither is overwritten.
+      <br>
+      <span dir="rtl" lang="ar">الريبو لازم يكون خاص (private): لو عام، طلباتك هتتنشر. ملف لكل محادثة معناه إن الجهازين لو بيعدّلوا في محادثتين مختلفتين مش هيتصادموا. لو مسحت محادثة هنا، بتسيب علامة "محذوفة" في الريبو عشان الجهاز التاني يمسحها بدل ما يرجّعها. ولو الجهازين عدّلوا نفس المحادثة في نفس اللحظة، النسختين بيتحفظوا ومفيش نسخة بتتكتب فوق التانية.</span>
+    </p>
+
+    <hr>
     <div class="updates-box" id="updatesBox" hidden>
       <h3 class="sub">Latest MQL5 updates · آخر تحديثات MQL5</h3>
       <p class="fine" id="updatesDate"></p>
@@ -176,7 +210,7 @@
   }, 4000);
 })();
 </script>
-<script src="app.js?v=24"></script>
+<script src="app.js?v=25"></script>
 
 </body>
 </html>
