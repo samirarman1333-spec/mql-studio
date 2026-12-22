@@ -163,7 +163,7 @@ a{color:#7fb0ff}
   display:flex;gap:8px;align-items:flex-end;padding:10px 16px 6px;max-width:852px;width:100%;margin:0 auto;
 }
 #input{
-  flex:1;resize:none;max-height:220px;min-height:44px;padding:11px 13px;
+  flex:1;resize:none;max-height:220px;min-height:44px;padding:11px 13px;overflow-y:hidden;
   background:var(--panel);border:1px solid var(--line);border-radius:12px;color:var(--text);
   font:inherit;outline:none;
 }
