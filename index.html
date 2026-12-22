@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MQL Studio</title>
 <meta name="description" content="A private workbench for turning client orders into MQL4/MQL5 code with Gemini. Your key stays in your browser.">
-<link rel="stylesheet" href="styles.css?v=19">
+<link rel="stylesheet" href="styles.css?v=20">
 </head>
 <body>
 <div class="app" id="app">
@@ -92,6 +92,14 @@
     <div class="status" id="settingsStatus" hidden></div>
 
     <hr>
+    <div class="updates-box" id="updatesBox" hidden>
+      <h3 class="sub">Latest MQL5 updates · آخر تحديثات MQL5</h3>
+      <p class="fine" id="updatesDate"></p>
+      <div class="upd-list" id="updatesList"></div>
+      <p class="fine">This text is sent with every request, after the house rules and before your skills. It is read from <code>updates.json</code> in the repository, so it can be refreshed without touching the page.</p>
+    </div>
+
+    <hr>
     <h3 class="sub">Skills · المهارات</h3>
     <p class="fine">Skills are rules added to every order after the house rules. Nothing here is executed: it is text that goes into the prompt, and it stays in this browser. · المهارات قواعد بتتضاف لكل طلب بعد قواعد المكتبة. مفيش أي حاجة بتتنفّذ هنا: نص بس بيتبعت مع الطلب ويفضل في المتصفح ده.</p>
     <div class="skill-list" id="skillList"></div>
@@ -162,7 +170,7 @@
   }, 4000);
 })();
 </script>
-<script src="app.js?v=19"></script>
+<script src="app.js?v=20"></script>
 
 </body>
 </html>
