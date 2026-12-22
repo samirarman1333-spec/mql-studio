@@ -34,7 +34,8 @@ const SYSTEM_INSTRUCTION = [
 const state = {
   conversations: [],
   activeId: null,
-  settings: { model: '', models: [] }
+  settings: { model: '', models: [] },
+  pendingTurn: null
 };
 let apiKey = '';
 let busy = false;
@@ -58,6 +59,7 @@ function loadAll() {
         state.settings.model = parsed.settings.model || '';
         state.settings.models = Array.isArray(parsed.settings.models) ? parsed.settings.models : [];
       }
+      if (parsed && parsed.pendingTurn) state.pendingTurn = parsed.pendingTurn;
     }
   } catch (e) {
     console.warn('Could not read saved state:', e);
@@ -81,7 +83,8 @@ function saveAll() {
     localStorage.setItem(LS_STATE, JSON.stringify({
       conversations: state.conversations,
       activeId: state.activeId,
-      settings: state.settings
+      settings: state.settings,
+      pendingTurn: state.pendingTurn || null
     }));
   } catch (e) {
     toast('Could not save to this browser (storage full or blocked).');
@@ -96,6 +99,24 @@ function normalizeConv(c) {
     updatedAt: c.updatedAt || Date.now(),
     messages: Array.isArray(c.messages) ? c.messages.filter(m => m && m.role && typeof m.content === 'string' && (m.content.trim() || m.role === 'user')) : []
   };
+}
+
+/* A turn that was running when the page was reloaded or closed leaves a marker.
+   On the next load we say so, instead of leaving the order with no answer. */
+function resolveInterruptedTurn() {
+  const p = state.pendingTurn;
+  state.pendingTurn = null;
+  if (!p || !p.convId) { saveAll(); return; }
+  const conv = state.conversations.find(c => c.id === p.convId);
+  if (!conv) { saveAll(); return; }
+  const last = conv.messages[conv.messages.length - 1];
+  if (last && last.role === 'user') {
+    const en = 'The page was reloaded or closed while ' + (p.model || 'the model') + ' was still writing, so the answer never arrived. Your order is still above: press Send again to get it.';
+    const ar = 'انت عملت ريفريش أو قفلت الصفحة و' + (p.model || 'الموديل') + ' لسه بيكتب، فالرد مجاش. طلبك لسه فوق: دوس إرسال تاني عشان ييجي.';
+    conv.messages.push({ role: 'error', content: en, en: en, ar: ar, head: 'The page was reloaded before the answer finished.', ts: Date.now() });
+    conv.updatedAt = Date.now();
+  }
+  saveAll();
 }
 
 function newConversation(title) {
@@ -1665,6 +1686,8 @@ async function runTurn(conv) {
   try {
     placeholder = { role: 'assistant', content: '', ts: Date.now(), pending: true };
     conv.messages.push(placeholder);
+    state.pendingTurn = { convId: conv.id, ts: Date.now(), model: modelNow };
+    saveAll();
     renderMessages();
     scrollDown();
     const paint = txt => {
@@ -1690,6 +1713,8 @@ async function runTurn(conv) {
     setSendStatus('bad', info.en, info.ar);
   } finally {
     stopTick();
+    state.pendingTurn = null;
+    saveAll();
     busy = false;
     els.sendBtn.disabled = false;
     els.sendBtn.textContent = 'Send';
@@ -1833,6 +1858,7 @@ function closeSidebarMobile() { els.sidebar.classList.remove('open'); }
 
 document.addEventListener('DOMContentLoaded', () => {
   loadAll();
+  resolveInterruptedTurn();
   renderSidebar();
   renderMessages();
   renderModelSelect();
