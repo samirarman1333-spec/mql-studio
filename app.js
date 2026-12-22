@@ -39,6 +39,8 @@ const state = {
 let apiKey = '';
 let busy = false;
 let usedModel = '';
+let currentAbort = null;
+let userStopped = false;
 
 /* ----------------------------- storage ---------------------------- */
 
@@ -785,7 +787,8 @@ async function oneRequest(model, contents, onDelta, stream) {
     (stream === false ? ':generateContent?key=' : ':streamGenerateContent?alt=sse&key=') + encodeURIComponent(apiKey);
 
   const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
-  const killer = ctrl ? setTimeout(() => ctrl.abort(), 300000) : null;
+  currentAbort = ctrl;
+  const killer = ctrl ? setTimeout(() => { if (!userStopped) ctrl.abort(); }, 300000) : null;
 
   let res;
   try {
@@ -798,6 +801,10 @@ async function oneRequest(model, contents, onDelta, stream) {
   } catch (e) {
     if (killer) clearTimeout(killer);
     if (e && e.name === 'AbortError') {
+      if (userStopped) {
+        throw userError('You stopped this request. Nothing was lost: your order is still in the conversation, so press Try again when you want it.',
+          'أوقفت هذا الطلب. لم يضع شيء: طلبك ما زال في المحادثة، اضغط Try again عندما تريده.');
+      }
       throw userError('Google did not answer within five minutes, so the request was stopped. Try again; if it repeats, send a shorter order.',
         'جوجل لم يرد خلال خمس دقائق فأُوقف الطلب. حاول مرة أخرى، وإذا تكرر ذلك أرسل طلباً أقصر.');
     }
@@ -868,6 +875,7 @@ async function oneRequest(model, contents, onDelta, stream) {
     }
   } finally {
     if (killer) clearTimeout(killer);
+    if (currentAbort === ctrl) currentAbort = null;
   }
 
   if (!full.trim()) {
@@ -1074,6 +1082,38 @@ const BUNDLED_SKILLS = [
       '- Logs carry the retcode, the symbol, the ticket and the decision. They never carry balances, account numbers or credentials.',
       '',
       'When any of these checks is missing and you cannot add it, say so plainly instead of leaving it out silently.'
+    ].join('\n')
+  },
+  {
+    id: 'bundled-chart-ui',
+    name: 'Chart UI & graphics · الواجهة على الشارت',
+    text: [
+      'This is the panel the expert draws on the chart, not web design. Draw something a trader can read at a glance on a 1080p chart, and leave nothing behind.',
+      '',
+      'Layout:',
+      '- One origin point and one spacing scale. Derive every row from a single X and Y plus a fixed line height; never hand-place each object at an absolute coordinate.',
+      '- Align labels and values: labels left, values right-aligned against a fixed column edge, so the eye can scan a column.',
+      '- Group related rows with a small gap and a heading. Keep the padding between groups the same everywhere.',
+      '',
+      'Colour and type:',
+      '- A deliberate palette of three to five colours, chosen once and reused: one for neutral text, one for good, one for bad, one for the accent. No random colour per row, no colour that changes meaning between rows.',
+      '- One font family and at most two sizes. OBJPROP_FONTSIZE 9 or 10 reads on a 1080p chart; 12 and up is a heading, not a row.',
+      '- Contrast against the chart background the user actually runs: do not put dark grey text on a black chart.',
+      '',
+      'Placement:',
+      '- Do not overlap the price scale or the time axis. Anchor to a corner (CORNER_LEFT_UPPER or CORNER_RIGHT_UPPER) and leave a margin, and when anchored right, offset by the width of the price scale, roughly 80 to 100 pixels, not by a guess of 10.',
+      '- Never draw outside the visible chart area. Read CHART_WIDTH_IN_PIXELS and CHART_HEIGHT_IN_PIXELS and stay inside them.',
+      '',
+      'Object lifetime:',
+      '- Every object carries a unique prefix, for example "ArmanDash_", and OnDeinit removes them all with ObjectsDeleteAll(0, prefix, 0, -1). Nothing survives a re-init and nothing is drawn twice.',
+      '- Create each object once, then update it with ObjectSetString, ObjectSetInteger and ObjectSetDouble. Never create objects inside OnTick: recreating every tick resets z-order, flickers, and leaks when the name changes.',
+      '- Redraw only when a value actually changed. Compare against the last drawn value and skip the object call when it is the same.',
+      '',
+      'Degrade gracefully:',
+      '- On a small chart window, hide the optional rows and keep the essential three or four. Decide by measured width and height, not by a hardcoded assumption.',
+      '- Truncate long text with an ellipsis rather than letting it run off the panel, and keep the full value in the tooltip or the log.',
+      '',
+      'Say which corner and which prefix the panel uses, so the reader knows where to look and what to delete.'
     ].join('\n')
   }
 ];
@@ -1529,8 +1569,11 @@ async function send() {
 
 async function runTurn(conv) {
   busy = true;
+  userStopped = false;
   els.sendBtn.disabled = true;
   els.sendBtn.textContent = 'Sending…';
+  const stopEl = document.getElementById('stopBtn');
+  if (stopEl) stopEl.hidden = false;
   const started = Date.now();
   const modelNow = state.settings.model || 'model';
   let placeholder = null;
@@ -1574,6 +1617,8 @@ async function runTurn(conv) {
     busy = false;
     els.sendBtn.disabled = false;
     els.sendBtn.textContent = 'Send';
+    const stopEl2 = document.getElementById('stopBtn');
+    if (stopEl2) stopEl2.hidden = true;
     try {
       renderMessages();
       scrollDown();
@@ -1804,6 +1849,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const skillUrlBtn = document.getElementById('loadSkillUrl');
   if (skillUrlBtn) skillUrlBtn.addEventListener('click', function () { loadSkillFromUrl(); });
+
+  const stopBtn = document.getElementById('stopBtn');
+  if (stopBtn) {
+    stopBtn.addEventListener('click', function () {
+      if (!busy) return;
+      userStopped = true;
+      if (currentAbort) currentAbort.abort();
+      setSendStatus('warn', 'Stopping…', 'جارٍ الإيقاف…');
+    });
+  }
   els.input.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
