@@ -981,6 +981,68 @@ async function callGemini(conv, onDelta) {
 
 /* ----------------------------- skills ----------------------------- */
 
+const BUNDLED_SKILLS = [
+  {
+    id: 'bundled-root-cause-finder',
+    name: 'Root cause finder · إيجاد السبب الجذري',
+    text: [
+      'Find the first unintended cause before you change any line. The visible error is evidence, not the fault.',
+      '',
+      'How to work:',
+      '1. Name the failure in one sentence: what happened, where, and what the code expected instead.',
+      '2. Build the shortest chain that explains it, from the first wrong value to the visible symptom. Every link must be something you can point at in the code or the log.',
+      '3. Stop at the first link that is unintended. That is the cause. Everything after it is consequence.',
+      '4. Fix that link. Do not add a guard, a retry or a fallback that hides the symptom while the first wrong value still happens.',
+      '5. Say what would have caught it earlier, and whether that belongs in the code.',
+      '',
+      'MQL cases to check in this order:',
+      '- Compile errors: read the FIRST error, not the last. A missing semicolon or a wrong include path produces dozens of follow-on errors; fixing the first usually clears the rest. Report the first error and its line.',
+      '- OnInit and OnTick ordering: OnInit returning INIT_FAILED still lets OnTick be called on some builds until the expert is removed. If state set in OnInit is missing, check whether OnInit returned early on a failed ArmanConnection or symbol check, and whether OnTick guards on that state.',
+      '- Order send retries: a retcode of 10004 (requote), 10006 (rejected), 10018 (market closed) or 10021 (no prices) is the broker answering, not a code bug. Retrying without re-reading the price and without a bounded attempt count is the actual bug. Never retry in a loop inside OnTick.',
+      '- Indicator handle leaks: in MQL5 every iCustom, iMA, iATR creates a handle. Creating one inside OnTick leaks a handle per tick and eventually returns INVALID_HANDLE. The first wrong link is the creation site, not the later failure to read the buffer.',
+      '- Array out of range: find the write that made the index wrong, not the read that crashed. In MQL5 CopyBuffer returning -1 leaves the destination array untouched, so stale data is read as if it were fresh.',
+      '- Tester versus live: a difference in results is usually data, spread, tick model, or execution timing, not logic. Check which of those four changed before touching the code.',
+      '',
+      'Never describe a fix without naming the cause it addresses. If you cannot name the cause, say what you would need to see to find it.'
+    ].join('\n')
+  },
+  {
+    id: 'bundled-code-quality',
+    name: 'Code quality · جودة الكود',
+    text: [
+      'Write code that a careful developer would accept in review. Read what exists before inventing anything.',
+      '',
+      'Rules:',
+      '- Read before inventing. Use the Arman includes that already do the job (ArmanRisk, ArmanOrders, ArmanTrailing, ArmanSpread, ArmanSession, ArmanNews, ArmanConnection, ArmanMagic, ArmanLog, ArmanSymbol, ArmanTypes) instead of writing a parallel helper. If a needed behaviour is not covered, say so instead of hand-rolling it silently.',
+      '- Keep complexity earned. No abstraction for one call site, no configuration flag nobody asked for, no class where a function is enough. Every branch must correspond to something real in the order.',
+      '- Protect the lifecycle of orders and positions. MQL5 has deal, order and position tickets and they are not interchangeable. An order ticket is valid until it becomes a deal; a position ticket is what survives. Never store an order ticket and treat it as a position later. In MQL4, OrderSelect by ticket after the order closes fails; check the return.',
+      '- Handle retcodes explicitly. Every OrderSend and every OrderSendAsync result is checked. The retcodes that mean "ask again with a fresh price" (10004 requote, 10021 no prices, 10006 rejected with a price change) are handled by re-reading the tick and retrying a bounded number of times; the rest are logged and dropped. Slippage is passed to the broker as a real value, not zero by habit.',
+      '- Respect async ownership. OrderSendAsync returns before the server answers; the answer arrives in OnTradeTransaction or OnTrade. Do not assume the position exists on the next line. Track pending requests by magic and ticket.',
+      '- Keep failures visible. Never swallow a return code, never Print and continue as if it worked, never leave an empty catch. Log through ArmanLog with the retcode and the context, and return a value the caller can act on.',
+      '- No silent defaults for money. Lot size, stop distance, spread limit and risk percent come from inputs or from ArmanRisk, never from a magic number buried in the code.',
+      '',
+      'When you write a file, say which of these rules the code relies on where it is not obvious.'
+    ].join('\n')
+  },
+  {
+    id: 'bundled-hard-cut',
+    name: 'Hard cut · نسخة واحدة فقط',
+    text: [
+      'One canonical implementation. When something is replaced, the old path is removed in the same change, not kept behind a flag.',
+      '',
+      'Rules:',
+      '- No duplicated OnTick logic. If two experts or two branches share the same entry logic, it lives in one function or one include. A copy is a bug that will drift.',
+      '- No parallel magic numbers. Exactly one ArmanMagic owner assigns and remembers magic numbers. A second scheme, a hard-coded number in an input, or a magic computed inline is removed, not documented.',
+      '- One risk function. If there are three ways to size a lot in the file, keep the one that calls ArmanRisk and delete the other two. Do not leave the old ones "for reference".',
+      '- No legacy branches for old callers. If a signature changed, update the callers and delete the old signature. If a mode is no longer used, remove it rather than leaving it disabled.',
+      '- No dead code, no commented-out blocks, no "keep for later". Version control is the place for old code.',
+      '- No dual-platform shims inside one file. MQL4 and MQL5 files are separate files; a file that tries to be both gets one platform and a note about the other.',
+      '',
+      'When a cut removes behaviour, say plainly what was removed and what now replaces it, so the reader is not left wondering where it went.'
+    ].join('\n')
+  }
+];
+
 const LS_SKILLS = 'mqlstudio.skills.v1';
 let skills = [];
 
@@ -1004,6 +1066,26 @@ function saveSkills() {
       'رفض هذا المتصفح حفظ المهارة (المساحة ممتلئة أو التخزين محجوب). احذف مهارة وحاول مرة أخرى.');
     return false;
   }
+}
+
+function seedBundledSkills() {
+  let changed = false;
+  BUNDLED_SKILLS.forEach(function (b) {
+    const existing = skills.filter(function (s) { return s.id === b.id; })[0];
+    if (!existing) {
+      skills.push({ id: b.id, name: b.name, text: b.text, enabled: false, source: 'ready-made', bundled: true, addedAt: Date.now() });
+      changed = true;
+    } else {
+      if (existing.text !== b.text || existing.name !== b.name) {
+        existing.text = b.text;
+        existing.name = b.name;
+        existing.bundled = true;
+        existing.source = 'ready-made';
+        changed = true;
+      }
+    }
+  });
+  if (changed) saveSkills();
 }
 
 function skillId() {
@@ -1048,7 +1130,12 @@ function renderSkills() {
     box.appendChild(d);
     return;
   }
-  skills.forEach(function (s, i) {
+  const ordered = skills.slice().sort(function (a, b) {
+    if (!!a.bundled === !!b.bundled) return 0;
+    return a.bundled ? -1 : 1;
+  });
+  ordered.forEach(function (s) {
+    const i = skills.indexOf(s);
     const row = document.createElement('div');
     row.className = 'skill-row';
     const left = document.createElement('div');
@@ -1058,7 +1145,7 @@ function renderSkills() {
     name.textContent = s.name || 'untitled';
     const meta = document.createElement('div');
     meta.className = 'skill-meta';
-    meta.textContent = s.text.length.toLocaleString() + ' characters' + (s.source && s.source !== 'pasted' ? ' · ' + s.source : '');
+    meta.textContent = (s.bundled ? 'Ready-made · جاهزة · ' : '') + s.text.length.toLocaleString() + ' characters' + (s.source && s.source !== 'pasted' && !s.bundled ? ' · ' + s.source : '');
     left.appendChild(name);
     left.appendChild(meta);
 
@@ -1076,20 +1163,21 @@ function renderSkills() {
         '"' + (s.name || 'untitled') + '" ' + (s.enabled === false ? 'معطّلة ولن تُرسل مع الطلبات.' : 'مفعّلة وستُرسل مع كل طلب.'));
     });
 
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'code-btn';
-    del.textContent = 'Delete · حذف';
-    del.addEventListener('click', function () {
-      skills.splice(i, 1);
-      saveSkills();
-      renderSkills();
-      setSkillStatus('ok', 'Skill deleted.', 'تم حذف المهارة.');
-    });
-
     row.appendChild(left);
     row.appendChild(on);
-    row.appendChild(del);
+    if (!s.bundled) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'code-btn';
+      del.textContent = 'Delete · حذف';
+      del.addEventListener('click', function () {
+        skills.splice(i, 1);
+        saveSkills();
+        renderSkills();
+        setSkillStatus('ok', 'Skill deleted.', 'تم حذف المهارة.');
+      });
+      row.appendChild(del);
+    }
     box.appendChild(row);
   });
 }
@@ -1654,6 +1742,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   loadSkills();
+  seedBundledSkills();
   renderSkills();
 
   const addSkillBtn = document.getElementById('addSkillText');
