@@ -51,6 +51,7 @@ let apiKey = '';
 let busy = false;
 let usedModel = '';
 let currentAbort = null;
+let updates = null;
 let userStopped = false;
 let pageUnloading = false;
 
@@ -280,8 +281,8 @@ function renderMessages() {
   if (!conv || !conv.messages.length) {
     const empty = document.createElement('div');
     empty.className = 'empty';
-    empty.innerHTML = '<h1>What are we building?</h1>' +
-      '<p>Paste a client order and MQL Studio writes the full file against your MQL-Pro-Workspace library.</p>' +
+    empty.innerHTML = '<h1 class="greet" dir="rtl" lang="ar">أهلاً كابتن سمير، ماذا تريد عمله الآن؟</h1>' +
+      '<p>Ask a question about an idea, a strategy or a setting, or paste a client order and get the full file against your MQL-Pro-Workspace library.</p>' +
       '<div class="starters"></div>';
     const box = empty.querySelector('.starters');
     if (!apiKey) {
@@ -885,7 +886,7 @@ function reasonOf(err) {
 
 async function oneRequest(model, contents, onDelta, stream) {
   const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + skillsBlock() }] },
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + updatesBlock() + skillsBlock() }] },
     contents,
     generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 32768 }
   };
@@ -1289,6 +1290,66 @@ function setSkillStatus(kind, en, ar) {
 }
 
 /* The enabled skills, worded as binding rules, appended to the house rules. */
+/* Current knowledge, loaded from updates.json in the repo. It is its own block:
+   after the house rules, before the skills. Empty file means nothing is sent. */
+function updatesBlock() {
+  const u = updates;
+  if (!u || !Array.isArray(u.items) || !u.items.length) return '';
+  const lines = [];
+  u.items.forEach(function (it) {
+    if (!it) return;
+    const title = String(it.title || '').trim();
+    const detail = String(it.detail || it.text || '').trim();
+    if (!title && !detail) return;
+    lines.push('- ' + (title ? title + ': ' : '') + detail);
+  });
+  if (!lines.length) return '';
+  return ['',
+    '--- LATEST MQL5 UPDATES ---',
+    'Current knowledge about MQL5 and MetaTrader, refreshed ' + (u.updated || 'recently') + '. Use it when it is relevant, and say so if it contradicts something above. It never overrides the house rules.',
+    ''
+  ].concat(lines).concat(['--- END UPDATES ---']).join('\n');
+}
+
+async function loadUpdates() {
+  try {
+    const res = await fetch('updates.json?ts=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) { updates = null; renderUpdates(); return; }
+    const data = await res.json();
+    const items = (data && Array.isArray(data.items)) ? data.items.filter(function (it) {
+      return it && (String(it.title || '').trim() || String(it.detail || it.text || '').trim());
+    }) : [];
+    updates = items.length ? { updated: String(data.updated || ''), items: items } : null;
+  } catch (e) {
+    updates = null;
+  }
+  renderUpdates();
+}
+
+function renderUpdates() {
+  const box = document.getElementById('updatesBox');
+  if (!box) return;
+  const u = updates;
+  if (!u || !u.items.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  const dateEl = document.getElementById('updatesDate');
+  const listEl = document.getElementById('updatesList');
+  if (dateEl) dateEl.textContent = 'Refreshed ' + (u.updated || 'date not set') + ' · آخر تحديث ' + (u.updated || 'غير محدد');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  u.items.forEach(function (it) {
+    const row = document.createElement('div');
+    row.className = 'upd-item';
+    const b = document.createElement('b');
+    b.textContent = String(it.title || '');
+    const sp = document.createElement('span');
+    sp.textContent = String(it.detail || it.text || '');
+    row.appendChild(b);
+    row.appendChild(sp);
+    listEl.appendChild(row);
+  });
+}
+
 function skillsBlock() {
   const on = skills.filter(s => s.enabled !== false && s.text && s.text.trim());
   if (!on.length) return '';
@@ -1951,6 +2012,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadSkills();
   seedBundledSkills();
   renderSkills();
+  loadUpdates();
 
   const addSkillBtn = document.getElementById('addSkillText');
   if (addSkillBtn) {
