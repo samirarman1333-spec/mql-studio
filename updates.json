@@ -1,5 +1,71 @@
 {
-  "updated": "",
-  "note": "Placeholder. Fill items with real, verified MQL5/MetaTrader updates. The page ignores empty items and shows nothing while this list is empty.",
-  "items": []
+  "updated": "2026-12-22",
+  "items": [
+    {
+      "date": "2026-12-10",
+      "title": "Build 6410: complex numbers in file I/O and statistics",
+      "detail": "FileLoad and FileSave now accept arrays of type complex and complexf, and ArgMax, ArgMin, Max, Min, Ptp, Percentile, Quantile, Median and Clip gained complex implementations that sort lexicographically like NumPy, with NaN last.",
+      "source": "https://www.metatrader5.com/en/releasenotes/terminal/2496"
+    },
+    {
+      "date": "2026-12-03",
+      "title": "Build 6380: over 40 new MCP tools for AI agents",
+      "detail": "The AI Assistant's MCP toolset grew past 40 tools, so an agent can now list, start, stop, register and delete MQL5 services and read their input parameters, manage chart templates and profiles, and pre-check orders and margin without sending trade requests.",
+      "source": "https://www.metatrader5.com/en/releasenotes/terminal/2492"
+    },
+    {
+      "date": "2026-11-28",
+      "title": "OpenAlgo MQL5 SDK mirrors the OpenAlgo Python API",
+      "detail": "marketcalls/openalgo-mt5-connector ships OpenAlgo.mqh, whose api class uses the same method names, parameter order and JSON payloads as the OpenAlgo Python SDK for orders, quotes, option chains, alerts and the WebSocket feed, over WebRequest or WinINet.",
+      "source": "https://github.com/marketcalls/openalgo-mt5-connector"
+    },
+    {
+      "date": "2026-09-24",
+      "title": "Build 6230: vector and matrix Sort, .NET CoreCLR 8+",
+      "detail": "Added vector<T>::Sort and matrix<T>::Sort with SORT_ASCENDING/SORT_DESCENDING (plus an axis overload for matrices), support for importing .NET CoreCLR 8+ libraries, and complex versions of the Products methods (Kron, Inner, Outer, CorrCoef, Cov, Correlate, Convolve) and Solutions methods (Solve, LstSq, Inv, PInv).",
+      "source": "https://www.metatrader5.com/en/releasenotes/terminal/2470"
+    },
+    {
+      "date": "2026-09-18",
+      "title": "mt5-bridge: Rust and Python client over named-pipe IPC to an MQL5 EA",
+      "detail": "0xbarss/mt5-bridge runs a named pipe server inside an MQL5 Expert Advisor and ships a Rust crate plus Python bindings (mt5-bridge-py) that connect to \\\\.\\pipe\\mt5bridge, giving typed trade management and market data access without the official Python package.",
+      "source": "https://github.com/0xbarss/mt5-bridge"
+    },
+    {
+      "date": "2026-09-03",
+      "title": "Build 6180: complex matrix and vector methods filled in",
+      "detail": "HasNan, ReplaceNan, Split, HSplit, VSplit, SwapRows, SwapCols, Fill, Flat, Reshape, Assign, Swap and Free now work on matrixc, matrixcf, vectorc and vectorcf, so complex matrices no longer need real-only workarounds.",
+      "source": "https://www.metatrader5.com/en/releasenotes/terminal/2464"
+    },
+    {
+      "date": "2026-08-30",
+      "title": "mt5-agent-toolkit: headless MQL5 compile and backtest for AI agents",
+      "detail": "smizxe/mt5-agent-toolkit wraps the MetaEditor command line in PowerShell scripts, compile.ps1 and backtest.ps1, that return JSON so an AI coding agent can compile MQL5, read its own compiler errors, fix them and run a Strategy Tester pass in a loop.",
+      "source": "https://github.com/smizxe/mt5-agent-toolkit"
+    },
+    {
+      "date": "2026-08-20",
+      "title": "Build 6140: new MathCompareByDigits function",
+      "detail": "MathCompareByDigits compares two numbers for equality by the precision of their significant digits, which helps when magnitudes are unknown in advance or when the real and imaginary parts of complex numbers differ in scale.",
+      "source": "https://www.metatrader5.com/en/releasenotes/terminal/2459"
+    },
+    {
+      "date": "2026-07-30",
+      "title": "Build 6090: AI Assistant can add indicators, Python package updated",
+      "detail": "The AI Assistant's MCP methods now include adding indicators to a chart and listing available indicators with their parameters, and the MetaTrader5 Python package was updated (pip install --upgrade MetaTrader5).",
+      "source": "https://www.metatrader5.com/en/releasenotes/terminal/2450"
+    },
+    {
+      "date": "2026-07-23",
+      "title": "Build 6060: SymbolInfoCommissions, MatrixInfo, matrix file I/O",
+      "detail": "New SymbolInfoCommissions fills an MqlCommission array with a symbol's commission rules and MatrixInfo reports a matrix's structural type. Matrices gained Write/Read, WriteBin/ReadBin and WriteCSV/ReadCSV, LAPACK-backed FactorizationQRTallSkinny, FactorizationLQShortWide, FactorizationRZ, FactorizationQR2 and FactorizationRQ2, SylvesterEquation, and the MQL_LAST_OPENBLAS_ERROR constant.",
+      "source": "https://www.metatrader5.com/en/releasenotes/terminal/2447"
+    },
+    {
+      "date": "2026-07-23",
+      "title": "MetaEditor: code folding, and .mq5/.mqh saved as UTF-8 without BOM",
+      "detail": "Build 6060 added code folding and highlight-all-occurrences in MetaEditor, and changed the encoding used to save .mq5 and .mqh files to UTF-8 without BOM, with .mqproj files now saved as UTF-8 as well.",
+      "source": "https://www.metatrader5.com/en/releasenotes/terminal/2447"
+    }
+  ]
 }
