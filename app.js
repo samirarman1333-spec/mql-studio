@@ -107,6 +107,7 @@ function saveAll() {
   } catch (e) {
     toast('Could not save to this browser (storage full or blocked).');
   }
+  syncMarkDirty();
 }
 
 function normalizeConv(c) {
@@ -367,6 +368,10 @@ const els = {
   apiKey: $('#apiKey'),
   modelSelect: $('#modelSelect'),
   settingsStatus: $('#settingsStatus'),
+  syncToken: $('#syncToken'),
+  syncRepo: $('#syncRepo'),
+  syncBranch: $('#syncBranch'),
+  syncStatus: $('#syncStatus'),
   toast: $('#toast')
 };
 
@@ -477,6 +482,13 @@ function deleteConversation(id) {
   const conv = state.conversations.find(c => c.id === id);
   if (!conv) return;
   if (conv.messages.length && !confirm('Delete "' + conv.title + '" and its messages? This cannot be undone.')) return;
+  /* A deleted conversation leaves a marker so the other device deletes it too
+     instead of bringing it back on the next sync. The marker carries the id and
+     the delete time only. */
+  syncState.tombs[id] = { at: Date.now() };
+  syncState.dirty[id] = true;
+  syncSaveMeta();
+  syncSchedulePush();
   state.conversations = state.conversations.filter(c => c.id !== id);
   if (!state.conversations.length) state.conversations.push(newConversation('New order'));
   if (state.activeId === id) state.activeId = state.conversations[0].id;
@@ -750,6 +762,7 @@ function openSettings() {
   refreshKeyState();
   renderModelSelect();
   setStatus(null, '');
+  syncRenderFields();
   els.overlay.hidden = false;
   setTimeout(() => els.apiKey.focus(), 30);
 }
@@ -2142,6 +2155,780 @@ function toast(message) {
   toastTimer = setTimeout(() => { els.toast.hidden = true; }, 3200);
 }
 
+/* ------------------------- cross-device sync ---------------------- *
+ * The store is GitHub: one private repo, one JSON file per conversation,
+ * so the phone and the laptop never fight over a single blob.
+ * The token is a fine-grained personal access token with Contents read and
+ * write on that one repo. It lives in localStorage only, in its own key,
+ * exactly like the Gemini key: never in this file, never in index.html,
+ * never in a URL, never in a log line, never in the repo.
+ * ------------------------------------------------------------------ */
+
+const LS_SYNC = 'mqlstudio.sync.v1';
+const LS_SYNC_TOKEN = 'mqlstudio.syncToken.v1';
+const GH_API = 'https://api.github.com';
+const GH_API_VERSION = '2022-11-28';
+const SYNC_DIR = 'conversations';
+const SYNC_FORMAT = 'mql-studio.sync';
+const SYNC_VERSION = 1;
+const SYNC_DEBOUNCE_MS = 4000;
+const SYNC_DEFAULT_REPO = 'samirarman1333-spec/Sameer';
+const SYNC_DEFAULT_BRANCH = 'main';
+
+const syncState = {
+  token: '',
+  repo: '',
+  branch: SYNC_DEFAULT_BRANCH,
+  connectedAt: 0,
+  lastSync: 0,
+  lastError: null,     // { en, ar }
+  hashes: {},          // conversation id -> content as it stood when the repo last agreed
+  remote: {},          // conversation id -> { sha, updatedAt, deleted }
+  tombs: {},           // conversation id -> { at, conv }
+  dirty: {},
+  busy: false,
+  timer: null,
+  started: false,
+  lastResult: null     // { pushed, pulled }
+};
+
+/* ------------------------- storage -------------------------------- */
+
+function syncLoadMeta() {
+  let meta = null;
+  try { meta = JSON.parse(localStorage.getItem(LS_SYNC) || 'null'); } catch (e) { meta = null; }
+  if (meta && typeof meta === 'object') {
+    syncState.repo = typeof meta.repo === 'string' ? meta.repo : '';
+    syncState.branch = (typeof meta.branch === 'string' && meta.branch) ? meta.branch : SYNC_DEFAULT_BRANCH;
+    syncState.connectedAt = Number(meta.connectedAt) || 0;
+    syncState.lastSync = Number(meta.lastSync) || 0;
+    syncState.hashes = (meta.hashes && typeof meta.hashes === 'object') ? meta.hashes : {};
+    syncState.remote = (meta.remote && typeof meta.remote === 'object') ? meta.remote : {};
+    syncState.tombs = (meta.tombs && typeof meta.tombs === 'object') ? meta.tombs : {};
+  }
+  try { syncState.token = localStorage.getItem(LS_SYNC_TOKEN) || ''; } catch (e) { syncState.token = ''; }
+}
+
+function syncSaveMeta() {
+  try {
+    localStorage.setItem(LS_SYNC, JSON.stringify({
+      repo: syncState.repo,
+      branch: syncState.branch,
+      connectedAt: syncState.connectedAt,
+      lastSync: syncState.lastSync,
+      hashes: syncState.hashes,
+      remote: syncState.remote,
+      tombs: syncState.tombs
+    }));
+  } catch (e) { /* storage blocked: sync still runs, it just forgets where it was */ }
+}
+
+/* The token is never written into the state blob that could be exported or
+   pushed. It has its own key, and it is dropped the moment it is refused. */
+function syncStoreToken(token) {
+  syncState.token = token || '';
+  try {
+    if (token) localStorage.setItem(LS_SYNC_TOKEN, token);
+    else localStorage.removeItem(LS_SYNC_TOKEN);
+  } catch (e) { /* storage blocked: it still works until the page is closed */ }
+}
+
+/* === SYNC CORE START === */
+
+function syncIdOk(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(id);
+}
+
+function syncBody(conv) {
+  return {
+    title: String(conv.title == null ? '' : conv.title).slice(0, 200),
+    createdAt: Number(conv.createdAt) || 0,
+    updatedAt: Number(conv.updatedAt) || 0,
+    messages: Array.isArray(conv.messages) ? conv.messages : []
+  };
+}
+
+/* Two conversations are "the same" when this string is the same. */
+function syncCanon(conv) {
+  return JSON.stringify(syncBody(conv));
+}
+
+function syncHash(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+function syncCopyId(id, canon) {
+  return (id + '-c' + syncHash(canon)).slice(0, 78);
+}
+
+function syncCopyTitle(title) {
+  return String(title || 'New order').slice(0, 70) + ' (copy)';
+}
+
+function syncFileRecord(conv) {
+  return {
+    format: SYNC_FORMAT,
+    version: SYNC_VERSION,
+    id: conv.id,
+    updatedAt: Number(conv.updatedAt) || 0,
+    deleted: false,
+    conversation: syncBody(conv)
+  };
+}
+
+/* A deleted conversation leaves a marker in the repo so the other device
+   deletes instead of resurrecting it. The marker holds the id and the delete
+   time only: no title, no messages, nothing of the conversation itself. */
+function syncTombRecord(id, tomb) {
+  const at = Number(tomb && tomb.at) || 0;
+  return {
+    format: SYNC_FORMAT,
+    version: SYNC_VERSION,
+    id: id,
+    updatedAt: at,
+    deletedAt: at,
+    deleted: true
+  };
+}
+
+/* A file from the repo, or null when it is not one of ours. Never guesses. */
+function syncParseRecord(text) {
+  let obj = null;
+  try { obj = JSON.parse(text); } catch (e) { return null; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  if (!syncIdOk(obj.id)) return null;
+  if (obj.deleted === true) {
+    const at = Number(obj.deletedAt) || Number(obj.updatedAt) || 0;
+    return { id: obj.id, kind: 'tomb', updatedAt: at, deletedAt: at, conversation: null };
+  }
+  const c = obj.conversation;
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+  if (!Array.isArray(c.messages)) return null;
+  const conv = {
+    id: obj.id,
+    title: String(c.title == null ? '' : c.title) || 'New order',
+    createdAt: Number(c.createdAt) || 0,
+    updatedAt: Number(c.updatedAt) || Number(obj.updatedAt) || 0,
+    messages: c.messages
+  };
+  return { id: obj.id, kind: 'conv', updatedAt: conv.updatedAt, deletedAt: 0, conversation: conv };
+}
+
+/* The merge. Pure on purpose: it reads local conversations and repo records
+   and returns what should happen, so the same code runs in the page and in
+   the headless test without a browser around it. */
+function syncMerge(localConvs, records) {
+  const res = {
+    conversations: (localConvs || []).slice(),
+    added: [],
+    updated: [],
+    deleted: [],
+    conflicts: [],
+    keepLocal: [],
+    settled: []
+  };
+  const byId = {};
+  res.conversations.forEach(c => { byId[c.id] = c; });
+
+  (records || []).forEach(rec => {
+    if (!rec || !syncIdOk(rec.id)) return;
+    const mine = byId[rec.id];
+
+    if (rec.kind === 'tomb') {
+      if (!mine) return;
+      if ((Number(rec.deletedAt) || 0) >= (Number(mine.updatedAt) || 0)) {
+        res.conversations = res.conversations.filter(c => c.id !== rec.id);
+        delete byId[rec.id];
+        res.deleted.push(rec.id);
+      } else {
+        res.keepLocal.push(rec.id);      // edited here after the delete: the edit wins
+      }
+      return;
+    }
+
+    const conv = rec.conversation;
+    if (!conv || typeof conv !== 'object' || !Array.isArray(conv.messages)) return;
+    if (!mine) {
+      res.conversations.push(conv);
+      byId[conv.id] = conv;
+      res.added.push(conv.id);
+      res.settled.push(conv.id);
+      return;
+    }
+
+    if (syncCanon(mine) === syncCanon(conv)) {
+      if ((Number(rec.updatedAt) || 0) > (Number(mine.updatedAt) || 0)) mine.updatedAt = rec.updatedAt;
+      res.settled.push(conv.id);
+      return;
+    }
+
+    const mineAt = Number(mine.updatedAt) || 0;
+    const theirsAt = Number(rec.updatedAt) || 0;
+
+    if (theirsAt > mineAt) {
+      const i = res.conversations.findIndex(c => c.id === rec.id);
+      if (i >= 0) res.conversations[i] = conv;
+      byId[conv.id] = conv;
+      res.updated.push(conv.id);
+      res.settled.push(conv.id);
+      return;
+    }
+
+    if (theirsAt < mineAt) {
+      res.keepLocal.push(rec.id);        // this device is newer: push it
+      return;
+    }
+
+    /* Same instant, different text: no winner. The repo keeps the id and this
+       device's own version moves to an id of its own, so both survive and
+       neither is silently overwritten. */
+    const copyId = syncCopyId(rec.id, syncCanon(mine));
+    const i = res.conversations.findIndex(c => c.id === rec.id);
+    if (i >= 0) res.conversations[i] = conv;
+    byId[conv.id] = conv;
+    if (!byId[copyId]) {
+      const copy = {
+        id: copyId,
+        title: syncCopyTitle(mine.title),
+        createdAt: Number(mine.createdAt) || 0,
+        updatedAt: mineAt,
+        messages: mine.messages
+      };
+      res.conversations.push(copy);
+      byId[copyId] = copy;
+    }
+    res.conflicts.push({ id: rec.id, copyId: copyId });
+    res.settled.push(conv.id);
+  });
+
+  return res;
+}
+
+/* === SYNC CORE END === */
+
+/* ------------------------- base64 (UTF-8 safe) -------------------- */
+
+function syncToBase64(text) {
+  const bytes = new TextEncoder().encode(String(text));
+  let bin = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+  }
+  return btoa(bin);
+}
+
+function syncFromBase64(b64) {
+  const clean = String(b64 || '').replace(/\s+/g, '');
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+/* ------------------------- plain-word errors ---------------------- */
+
+function syncErr(status, body, what) {
+  const detail = String(body || '');
+  if (status === 0) {
+    return {
+      en: 'Could not reach GitHub. Check the connection on this device, then press "Sync now".',
+      ar: 'مش قادر أوصل GitHub. اتأكد من الاتصال على الجهاز ده، وبعدين دوس "زامن دلوقتي".'
+    };
+  }
+  if (status === 401) {
+    return {
+      en: 'GitHub rejected the token (401). It may be expired, revoked, or copied with a character missing. Create a new one and paste it again.',
+      ar: 'GitHub رفض التوكن (401). ممكن يكون انتهى أو اتلغى أو ناقص حرف وقت النسخ. اعمل واحد جديد والصقه تاني.'
+    };
+  }
+  if (status === 403) {
+    if (/rate limit/i.test(detail)) {
+      return {
+        en: 'GitHub\'s hourly limit is used up. It resets within the hour; nothing was lost, and the next sync finishes the job.',
+        ar: 'حد GitHub في الساعة خلص. بيتجدد خلال ساعة؛ مفيش حاجة ضاعت، والمزامنة الجاية هتكمّل.'
+      };
+    }
+    return {
+      en: 'GitHub refused the request (403). The token most likely has no Contents write permission on this repo, or it is not allowed to see it.',
+      ar: 'GitHub رفض الطلب (403). أغلب الظن إن التوكن مفيهوش صلاحية Contents write على الريبو ده، أو مش مسموح له يشوفه.'
+    };
+  }
+  if (status === 404) {
+    return {
+      en: 'GitHub cannot find ' + (what || 'that repo') + ' with this token (404). Check the name is owner/name, the repo exists, and the token is allowed to use it.',
+      ar: 'GitHub مش لاقي ' + (what || 'الريبو') + ' بالتوكن ده (404). اتأكد إن الاسم owner/name، والريبو موجود، والتوكن مسموح له يستخدمه.'
+    };
+  }
+  if (status === 409) {
+    if (/empty/i.test(detail)) {
+      return {
+        en: 'That repo has no commits yet, so GitHub has nothing to write into. Open the repo on GitHub, add a README file (the "Add a README file" checkbox), then press Connect again.',
+        ar: 'الريبو ده لسه مفيش فيه أي كوميت، فGitHub مفيهوش حاجة يكتب فيها. افتح الريبو على GitHub وضيف ملف README (علّم على "Add a README file")، وبعدين دوس اتصال تاني.'
+      };
+    }
+    return {
+      en: 'GitHub reported a conflict (409): the file changed while it was being written. Press "Sync now" and it will merge instead of overwriting.',
+      ar: 'GitHub قال فيه تعارض (409): الملف اتغير وهو بيتكتب. دوس "زامن دلوقتي" وهيدمج بدل ما يكتب فوق.'
+    };
+  }
+  if (status === 422) {
+    return {
+      en: 'GitHub refused the write (422). Usually the file changed at the same moment on the other device. Press "Sync now" to merge.',
+      ar: 'GitHub رفض الكتابة (422). عادةً الملف اتغير في نفس اللحظة على الجهاز التاني. دوس "زامن دلوقتي" عشان يدمج.'
+    };
+  }
+  return {
+    en: 'GitHub answered ' + status + '. Nothing was changed on this device. Try again, and if it repeats, check the repo and token on github.com.',
+    ar: 'GitHub رد بـ ' + status + '. مفيش حاجة اتغيرت على الجهاز ده. جرب تاني، ولو اتكرر راجع الريبو والتوكن على github.com.'
+  };
+}
+
+/* ------------------------- GitHub calls --------------------------- */
+
+function syncRepoParts() {
+  const repo = String(syncState.repo || '').trim();
+  const m = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/.exec(repo);
+  if (!m) return null;
+  return { owner: m[1], name: m[2] };
+}
+
+async function ghCall(method, path, opts) {
+  opts = opts || {};
+  const headers = {
+    'Accept': opts.accept || 'application/vnd.github+json',
+    'X-GitHub-Api-Version': GH_API_VERSION
+  };
+  if (syncState.token) headers['Authorization'] = 'Bearer ' + syncState.token;
+  if (opts.body) headers['Content-Type'] = 'application/json';
+  let res;
+  try {
+    res = await fetch(GH_API + path, {
+      method: method,
+      headers: headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      cache: 'no-store'
+    });
+  } catch (e) {
+    return { ok: false, status: 0, data: null, text: '' };
+  }
+  let text = '';
+  try { text = await res.text(); } catch (e) { text = ''; }
+  let data = null;
+  if (!opts.raw) { try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; } }
+  return { ok: res.ok, status: res.status, data: data, text: text };
+}
+
+function ghPath(extra) {
+  const p = syncRepoParts();
+  if (!p) return null;
+  return '/repos/' + p.owner + '/' + p.name + (extra || '');
+}
+
+async function syncReadFile(path) {
+  const res = await ghCall('GET', path + '?ref=' + encodeURIComponent(syncState.branch), { accept: 'application/vnd.github.raw' });
+  return res;
+}
+
+/* ------------------------- status line ---------------------------- */
+
+function syncStatus(kind, en, ar) {
+  const el = document.getElementById('syncStatus');
+  if (!el) return;
+  if (!en) { el.hidden = true; el.innerHTML = ''; el.className = 'status'; return; }
+  el.hidden = false;
+  el.className = 'status ' + (kind || '');
+  el.innerHTML = '<div class="ss-en">' + escapeHtml(en) + '</div>' +
+    (ar ? '<div class="ss-ar" dir="rtl" lang="ar">' + escapeHtml(ar) + '</div>' : '');
+}
+
+function syncWhen(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const pad = n => (n < 10 ? '0' + n : String(n));
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+    ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+/* One place that says, in plain words, where sync stands right now. */
+function syncRenderStatus() {
+  const repo = syncState.repo || SYNC_DEFAULT_REPO;
+  if (syncState.lastError) {
+    syncStatus('bad', syncState.lastError.en, syncState.lastError.ar);
+    return;
+  }
+  if (!syncState.token) {
+    syncStatus('', 'Not connected. Conversations stay in this browser only.', 'مش متصل. المحادثات في المتصفح ده بس.');
+    return;
+  }
+  if (!syncState.connectedAt) {
+    syncStatus('warn',
+      'A token is saved but never checked. Press Connect to use it.',
+      'في توكن محفوظ بس لسه مااتأكدش. دوس اتصال عشان يشتغل.');
+    return;
+  }
+  const parts = [];
+  if (syncState.lastResult) {
+    const r = syncState.lastResult;
+    if (r.pushed || r.pulled) parts.push(r.pushed + ' sent, ' + r.pulled + ' received');
+  }
+  let line = 'Connected to ' + syncState.repo + ' (branch ' + syncState.branch + ').';
+  if (syncState.lastSync) line += ' Last synced ' + syncWhen(syncState.lastSync) + '.';
+  if (parts.length) line += ' ' + parts[0] + '.';
+  let arLine = 'متصل بـ ' + syncState.repo + ' (فرع ' + syncState.branch + ').';
+  if (syncState.lastSync) arLine += ' آخر مزامنة ' + syncWhen(syncState.lastSync) + '.';
+  syncStatus('ok', line, arLine);
+}
+
+/* The fields follow what is stored, not what the page started with. */
+function syncRenderFields() {
+  if (els.syncToken) {
+    els.syncToken.value = '';
+    els.syncToken.placeholder = syncState.token
+      ? 'Saved in this browser — paste a new token to replace it'
+      : 'github_pat_…';
+  }
+  if (els.syncRepo) els.syncRepo.value = syncState.repo || '';
+  if (els.syncBranch) els.syncBranch.value = syncState.branch || SYNC_DEFAULT_BRANCH;
+  syncRenderStatus();
+}
+
+/* ------------------------- connect -------------------------------- */
+
+async function syncConnect() {
+  const tokenEl = els.syncToken;
+  const token = tokenEl ? tokenEl.value.trim() : '';
+  const repoRaw = (els.syncRepo && els.syncRepo.value.trim()) || syncState.repo || SYNC_DEFAULT_REPO;
+  const branch = (els.syncBranch && els.syncBranch.value.trim()) || SYNC_DEFAULT_BRANCH;
+
+  if (!token && !syncState.token) {
+    syncStatus('bad',
+      'Paste a token first. It starts with github_pat_ and you get it from github.com/settings/tokens.',
+      'الصق التوكن الأول. بيبدأ بـ github_pat_ وجايبه من github.com/settings/tokens.');
+    return;
+  }
+  const m = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/.exec(repoRaw);
+  if (!m) {
+    syncStatus('bad',
+      'The repo must be written as owner/name, for example ' + SYNC_DEFAULT_REPO + '.',
+      'الريبو لازم يكون مكتوب owner/name، مثلاً ' + SYNC_DEFAULT_REPO + '.');
+    return;
+  }
+  const owner = m[1];
+  const name = m[2];
+  const repoLabel = owner + '/' + name;
+
+  const before = syncState.token;
+  if (token) syncState.token = token;   // used for the checks only, stored after they pass
+  syncStatus('warn', 'Checking the token and the repo…', 'بجرّب التوكن والريبو…');
+
+  const repoRes = await ghCall('GET', '/repos/' + owner + '/' + name);
+  if (!repoRes.ok) {
+    syncState.token = before;
+    const err = syncErr(repoRes.status, repoRes.text, repoLabel);
+    syncState.lastError = err;
+    syncRenderStatus();
+    syncRenderFields();
+    return;
+  }
+  const repo = repoRes.data || {};
+  if (repo.private !== true) {
+    syncState.token = before;
+    syncState.lastError = {
+      en: 'That repo is public, so anyone could read your conversations. Nothing was saved. Open the repo on GitHub, Settings, change visibility to Private, then press Connect again.',
+      ar: 'الريبو ده عام (public)، فأي حد يقدر يقرا محادثاتك. مفيش حاجة اتحفظت. افتح الريبو على GitHub، Settings، وغيّر الظهور لـ Private، وبعدين دوس اتصال تاني.'
+    };
+    syncRenderStatus();
+    return;
+  }
+
+  /* Prove the token can write, not just read. Two requests that clean up
+     after themselves; nothing of his is touched. */
+  const probePath = '/repos/' + owner + '/' + name + '/contents/.mql-studio-write-check.json';
+  const probe = await ghCall('PUT', probePath, {
+    body: {
+      message: 'MQL Studio: check write access',
+      content: syncToBase64('{"check":"mql-studio"}\n'),
+      branch: branch
+    }
+  });
+  if (!probe.ok) {
+    syncState.token = before;
+    const err = syncErr(probe.status, probe.text, repoLabel);
+    syncState.lastError = {
+      en: 'The token can open the repo but not write to it. In the token settings, set Repository permissions, Contents to "Read and write", save, and paste the new token. (' + err.en + ')',
+      ar: 'التوكن يقدر يفتح الريبو بس مش يقدر يكتب فيه. في إعدادات التوكن، خلي Repository permissions ← Contents على "Read and write"، احفظ، والصق التوكن الجديد. (' + err.ar + ')'
+    };
+    syncRenderStatus();
+    return;
+  }
+  const probeSha = probe.data && probe.data.content && probe.data.content.sha;
+  if (probeSha) {
+    await ghCall('DELETE', probePath, {
+      body: { message: 'MQL Studio: remove write check', sha: probeSha, branch: branch }
+    });
+  }
+
+  if (token) syncStoreToken(token);
+  syncState.repo = repoLabel;
+  syncState.branch = branch;
+  syncState.connectedAt = Date.now();
+  syncState.lastError = null;
+  syncState.lastSync = 0;
+  syncSaveMeta();
+  if (els.syncToken) els.syncToken.value = '';
+  syncRenderFields();
+  syncStatus('ok',
+    'Connected to ' + repoLabel + '. Sending this device\'s conversations now…',
+    'اتصلت بـ ' + repoLabel + '. هبعت محادثات الجهاز ده دلوقتي…');
+  await syncFlush(true);
+}
+
+async function syncForget() {
+  if (!syncState.token && !syncState.connectedAt) {
+    syncStatus('', 'Sync is not connected, so there is nothing to forget.', 'المزامنة مش متصلة، فمفيش حاجة تتمسح.');
+    return;
+  }
+  if (!confirm('Forget the GitHub token in this browser? Conversations stay on this device and in the repo; syncing stops until you paste a token again.')) return;
+  syncStoreToken('');
+  syncState.connectedAt = 0;
+  syncState.lastError = null;
+  syncState.lastResult = null;
+  syncState.dirty = {};
+  syncState.hashes = {};
+  syncState.remote = {};
+  syncState.tombs = {};
+  if (syncState.timer) { clearTimeout(syncState.timer); syncState.timer = null; }
+  syncSaveMeta();
+  syncRenderFields();
+  syncStatus('ok', 'Token removed from this browser. Sync is off.', 'التوكن اتمسح من المتصفح. المزامنة وقفت.');
+}
+
+/* ------------------------- push ----------------------------------- */
+
+function syncSchedulePush() {
+  if (!syncState.token || !syncState.connectedAt) return;
+  if (syncState.timer) clearTimeout(syncState.timer);
+  syncState.timer = setTimeout(() => {
+    syncState.timer = null;
+    syncFlush(false);
+  }, SYNC_DEBOUNCE_MS);
+}
+
+/* Called after any local change: a conversation that no longer matches what
+   the repo last agreed on is dirty. Nothing else needs to know how to push. */
+function syncMarkDirty() {
+  if (!syncState.token || !syncState.connectedAt) return;
+  let any = false;
+  state.conversations.forEach(c => {
+    const h = syncCanon(c);
+    if (syncState.hashes[c.id] !== h) {
+      if (!c.messages || !c.messages.length) {
+        /* An empty conversation carries nothing worth a file. Mark it settled
+           so it is not pushed on every keystroke; the first message changes
+           the hash and it goes up then. */
+        syncState.hashes[c.id] = h;
+        return;
+      }
+      syncState.dirty[c.id] = true;
+      any = true;
+    }
+  });
+  if (any) syncSchedulePush();
+}
+
+function syncDirtyIds() {
+  return Object.keys(syncState.dirty);
+}
+
+async function syncPushOne(id) {
+  if (!syncIdOk(id)) return { ok: true, skipped: true };
+  const conv = state.conversations.find(c => c.id === id) || null;
+  const tomb = syncState.tombs[id] || null;
+  if (!conv && !tomb) { delete syncState.dirty[id]; return { ok: true, skipped: true }; }
+
+  let body;
+  let isTomb = false;
+  if (tomb && (!conv || (Number(tomb.at) || 0) >= (Number(conv.updatedAt) || 0))) {
+    if (!syncState.remote[id] && syncState.hashes[id] === undefined) {
+      /* Never reached the repo: nothing to delete there. */
+      delete syncState.dirty[id];
+      return { ok: true, skipped: true };
+    }
+    isTomb = true;
+    body = syncTombRecord(id, tomb);
+  } else {
+    body = syncFileRecord(conv);
+  }
+
+  const path = SYNC_DIR + '/' + id + '.json';
+  const full = ghPath('/contents/' + path);
+  if (!full) return { ok: false, error: syncErr(404, '', syncState.repo) };
+  const text = JSON.stringify(body, null, 2) + '\n';
+  const known = syncState.remote[id];
+  const sha = known && known.sha ? known.sha : '';
+
+  const payload = {
+    message: (isTomb ? 'MQL Studio: delete ' : 'MQL Studio: sync ') + id,
+    content: syncToBase64(text),
+    branch: syncState.branch
+  };
+  if (sha) payload.sha = sha;
+
+  const res = await ghCall('PUT', full, { body: payload });
+  if (res.ok) {
+    const newSha = (res.data && res.data.content && res.data.content.sha) || '';
+    syncState.remote[id] = { sha: newSha, updatedAt: body.updatedAt, deleted: isTomb };
+    if (isTomb) delete syncState.hashes[id];
+    else syncState.hashes[id] = syncCanon(conv);
+    delete syncState.dirty[id];
+    return { ok: true, pushed: 1 };
+  }
+  if (res.status === 409 || res.status === 422) {
+    /* Someone wrote that file first. Pull and let the merge decide; the caller
+       runs another round. Never force our copy over theirs. */
+    return { ok: false, conflict: true, status: res.status };
+  }
+  return { ok: false, error: syncErr(res.status, res.text, syncState.repo), status: res.status };
+}
+
+/* ------------------------- pull ----------------------------------- */
+
+async function syncPull(quiet) {
+  const dirPath = ghPath('/contents/' + SYNC_DIR);
+  if (!dirPath) return { ok: false, error: syncErr(404, '', syncState.repo) };
+  const list = await ghCall('GET', dirPath + '?ref=' + encodeURIComponent(syncState.branch));
+  if (!list.ok) {
+    if (list.status === 404) return { ok: true, pulled: 0 };   // nothing synced yet
+    return { ok: false, error: syncErr(list.status, list.text, syncState.repo), status: list.status };
+  }
+  const files = (Array.isArray(list.data) ? list.data : []).filter(f =>
+    f && f.type === 'file' && /\.json$/i.test(String(f.name || '')));
+
+  const records = [];
+  for (const f of files) {
+    const id = String(f.name).replace(/\.json$/i, '');
+    if (!syncIdOk(id)) continue;
+    const known = syncState.remote[id];
+    if (known && known.sha && known.sha === f.sha) continue;   // unchanged since last pull
+    const filePath = ghPath('/contents/' + String(f.path || (SYNC_DIR + '/' + f.name)));
+    const raw = await ghCall('GET', filePath + '?ref=' + encodeURIComponent(syncState.branch), { accept: 'application/vnd.github.raw' });
+    if (!raw.ok) continue;
+    const rec = syncParseRecord(raw.text);
+    if (!rec) continue;
+    rec.sha = f.sha;
+    records.push(rec);
+  }
+
+  const res = syncMerge(state.conversations, records);
+  const changed = res.added.length || res.updated.length || res.deleted.length || res.conflicts.length;
+
+  if (changed) {
+    const activeBefore = state.activeId;
+    state.conversations = res.conversations.map(normalizeConv);
+    if (res.deleted.indexOf(activeBefore) >= 0) {
+      state.activeId = state.conversations.length ? state.conversations[0].id : null;
+    }
+    const moved = res.conflicts.find(c => c.id === activeBefore);
+    if (moved) state.activeId = moved.copyId;   // keep his own text on screen
+    if (!state.activeId || !state.conversations.some(c => c.id === state.activeId)) {
+      state.activeId = state.conversations.length ? state.conversations[0].id : null;
+    }
+  }
+
+  records.forEach(rec => {
+    syncState.remote[rec.id] = { sha: rec.sha || '', updatedAt: rec.updatedAt || 0, deleted: rec.kind === 'tomb' };
+    if (rec.kind === 'tomb' && res.deleted.indexOf(rec.id) >= 0) {
+      syncState.tombs[rec.id] = { at: rec.deletedAt };
+    }
+  });
+  res.settled.forEach(id => {
+    const c = state.conversations.find(x => x.id === id);
+    if (c) syncState.hashes[id] = syncCanon(c);
+    else delete syncState.hashes[id];
+  });
+  res.keepLocal.forEach(id => { syncState.dirty[id] = true; });
+  res.conflicts.forEach(cf => { syncState.dirty[cf.copyId] = true; });
+
+  if (changed) {
+    saveAll();
+    renderSidebar();
+    renderMessages();
+  }
+  syncSaveMeta();
+  if (!quiet && changed) {
+    const n = res.added.length + res.updated.length;
+    if (n) toast('Synced: ' + n + ' conversation' + (n === 1 ? '' : 's') + ' updated · اتزامن: ' + n);
+  }
+  return { ok: true, pulled: res.added.length + res.updated.length, changed: changed, conflicts: res.conflicts.length, deleted: res.deleted.length };
+}
+
+/* ------------------------- the round trip ------------------------- */
+
+async function syncFlush(manual) {
+  if (!syncState.token || !syncState.connectedAt || !syncRepoParts()) {
+    if (manual) syncStatus('bad', 'Connect first: paste the token and press Connect.', 'اتصل الأول: الصق التوكن ودوس اتصال.');
+    return { ok: false };
+  }
+  if (syncState.busy) return { ok: false, busy: true };
+  syncState.busy = true;
+  let pushed = 0;
+  let pulled = 0;
+  try {
+    for (let round = 0; round < 2; round++) {
+      const pull = await syncPull(true);
+      if (!pull.ok) {
+        syncState.lastError = pull.error;
+        syncRenderStatus();
+        return { ok: false, error: pull.error };
+      }
+      pulled += pull.pulled || 0;
+      syncMarkDirty();
+      const ids = syncDirtyIds();
+      if (!ids.length) break;
+      let conflict = false;
+      for (const id of ids) {
+        const out = await syncPushOne(id);
+        if (out.pushed) pushed += out.pushed;
+        if (out.conflict) conflict = true;
+        if (out.error) {
+          syncState.lastError = out.error;
+          syncRenderStatus();
+          return { ok: false, error: out.error };
+        }
+      }
+      if (!conflict) break;
+    }
+    syncState.lastError = null;
+    syncState.lastSync = Date.now();
+    syncState.lastResult = { pushed: pushed, pulled: pulled };
+    syncSaveMeta();
+    syncRenderStatus();
+    if (manual) {
+      syncStatus('ok',
+        'Connected to ' + syncState.repo + '. Synced: ' + pushed + ' sent, ' + pulled + ' received. Last synced ' + syncWhen(syncState.lastSync) + '.',
+        'متصل بـ ' + syncState.repo + '. اتزامن: ' + pushed + ' اتبعتت، ' + pulled + ' وصلت. آخر مزامنة ' + syncWhen(syncState.lastSync) + '.');
+    }
+    return { ok: true, pushed: pushed, pulled: pulled };
+  } finally {
+    syncState.busy = false;
+  }
+}
+
+async function syncNow() {
+  await syncFlush(true);
+}
+
+/* On page load: read the repo and merge, without shouting about it. */
+async function syncStart() {
+  if (!syncState.token || !syncState.connectedAt) return;
+  if (syncState.started) return;
+  syncState.started = true;
+  await syncFlush(false);
+}
+
 /* ----------------------------- wiring ----------------------------- */
 
 function openSidebarMobile() { els.sidebar.classList.add('open'); }
@@ -2149,6 +2936,7 @@ function closeSidebarMobile() { els.sidebar.classList.remove('open'); }
 
 document.addEventListener('DOMContentLoaded', () => {
   loadAll();
+  syncLoadMeta();
   resolveInterruptedTurn();
   renderSidebar();
   renderMessages();
@@ -2358,5 +3146,21 @@ document.addEventListener('DOMContentLoaded', () => {
 
   refreshComposerStatus();
 
+  if (els.syncToken) {
+    els.syncToken.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); syncConnect(); }
+    });
+  }
+  const syncConnectBtn = document.getElementById('syncConnect');
+  if (syncConnectBtn) syncConnectBtn.addEventListener('click', () => { syncConnect(); });
+  const syncNowBtn = document.getElementById('syncNow');
+  if (syncNowBtn) syncNowBtn.addEventListener('click', () => { syncNow(); });
+  const syncForgetBtn = document.getElementById('syncForget');
+  if (syncForgetBtn) syncForgetBtn.addEventListener('click', () => { syncForget(); });
+  syncRenderFields();
+
   window.__mqlBooted = true;
+
+  /* Pull what the other device pushed, quietly, once the page is usable. */
+  setTimeout(() => { syncStart(); }, 600);
 });
