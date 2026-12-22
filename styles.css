@@ -105,6 +105,12 @@ a{color:#7fb0ff}
   max-width:640px;margin:8vh auto 0;text-align:center;color:var(--muted);
 }
 .empty h1{color:var(--text);font-size:22px;margin:0 0 8px}
+.empty h1.greet{font-size:23px;line-height:1.7;margin:0 0 10px;font-weight:600}
+@media (max-width:560px){ .empty h1.greet{font-size:20px;line-height:1.8} }
+.upd-list{display:grid;gap:8px;margin:6px 0 10px}
+.upd-item{border:1px solid var(--line);background:#0b0f14;border-radius:8px;padding:8px 10px;font-size:12.5px;line-height:1.55}
+.upd-item b{display:block;color:var(--text);margin-bottom:2px}
+.upd-item span{color:#a9b6c5}
 .empty p{margin:0 0 18px;font-size:14px}
 .starters{display:grid;gap:8px;text-align:left}
 .starter{
