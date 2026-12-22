@@ -1,5 +1,7 @@
 {
-  "updated": "",
-  "note": "Placeholder. Fill items with real, verified MQL5/MetaTrader updates. The page ignores empty items and shows nothing while this list is empty.",
-  "items": []
+  "updated": "2026-12-22",
+  "note": "Temporary test entry, removed immediately after verification.",
+  "items": [
+    { "title": "TEST ENTRY", "detail": "If the assistant repeats this line, the updates block reached the model." }
+  ]
 }
