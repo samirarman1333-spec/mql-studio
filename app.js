@@ -111,8 +111,8 @@ function resolveInterruptedTurn() {
   if (!conv) { saveAll(); return; }
   const last = conv.messages[conv.messages.length - 1];
   if (last && last.role === 'user') {
-    const en = 'The page was reloaded or closed while ' + (p.model || 'the model') + ' was still writing, so the answer never arrived. Your order is still above: press Send again to get it.';
-    const ar = 'انت عملت ريفريش أو قفلت الصفحة و' + (p.model || 'الموديل') + ' لسه بيكتب، فالرد مجاش. طلبك لسه فوق: دوس إرسال تاني عشان ييجي.';
+    const en = (p.model || 'The model') + ' was still writing, so the answer never arrived. Your order is still above: press Send again to get it.';
+    const ar = (p.model || 'الموديل') + ' كان لسه بيكتب، فالرد مجاش. طلبك لسه فوق: دوس إرسال تاني عشان ييجي.';
     conv.messages.push({ role: 'error', content: en, en: en, ar: ar, head: 'The page was reloaded before the answer finished.', ts: Date.now() });
     conv.updatedAt = Date.now();
   }
