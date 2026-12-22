@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MQL Studio</title>
 <meta name="description" content="A private workbench for turning client orders into MQL4/MQL5 code with Gemini. Your key stays in your browser.">
-<link rel="stylesheet" href="styles.css?v=12">
+<link rel="stylesheet" href="styles.css?v=13">
 </head>
 <body>
 <div class="app" id="app">
@@ -93,7 +93,7 @@
 
     <hr>
     <h3 class="sub">Skills · المهارات</h3>
-    <p class="fine">Skills are rules added to every order after the house rules. Nothing here is executed: it is text that goes into the prompt, and it stays in this browser. · المهارات قواعد تُضاف إلى كل طلب بعد قواعد المكتبة. لا يُنفَّذ أي شيء هنا: نص فقط يُرسل مع الطلب ويبقى في هذا المتصفح.</p>
+    <p class="fine">Skills are rules added to every order after the house rules. Nothing here is executed: it is text that goes into the prompt, and it stays in this browser. · المهارات قواعد بتتضاف لكل طلب بعد قواعد المكتبة. مفيش أي حاجة بتتنفّذ هنا: نص بس بيتبعت مع الطلب ويفضل في المتصفح ده.</p>
     <div class="skill-list" id="skillList"></div>
     <label class="field">
       <span class="label">New skill name · اسم المهارة</span>
@@ -104,8 +104,8 @@
       <textarea id="skillText" rows="3" placeholder="Paste the skill file contents here…"></textarea>
     </label>
     <div class="row">
-      <button class="primary-btn" id="addSkillText">Add pasted skill · أضف المهارة</button>
-      <button class="ghost-btn" id="pickSkillFile">Attach .md/.txt · أرفق ملفاً</button>
+      <button class="primary-btn" id="addSkillText">Add pasted skill · ضيف المهارة</button>
+      <button class="ghost-btn" id="pickSkillFile">Attach .md/.txt · أرفق ملف</button>
       <input type="file" id="skillFileInput" accept=".md,.markdown,.txt,text/plain" hidden>
     </div>
     <label class="field">
@@ -113,7 +113,7 @@
       <input id="skillUrl" placeholder="https://raw.githubusercontent.com/owner/repo/main/skill.md" autocomplete="off" spellcheck="false">
     </label>
     <div class="row">
-      <button class="ghost-btn" id="loadSkillUrl">Load from URL · تحميل من الرابط</button>
+      <button class="ghost-btn" id="loadSkillUrl">Load from URL · حمّل من الرابط</button>
     </div>
     <div class="status" id="skillStatus" hidden></div>
     <p class="fine">
@@ -162,7 +162,7 @@
   }, 4000);
 })();
 </script>
-<script src="app.js?v=12"></script>
+<script src="app.js?v=13"></script>
 
 </body>
 </html>
