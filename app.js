@@ -37,6 +37,8 @@ const SYSTEM_INSTRUCTION = [
   '7. When you write a file, output the complete file, not a fragment, with a short note on the inputs and how to compile it.',
   '8. State plainly that the code has not been compiled and must be compiled in MetaEditor before use.',
   '9. Answer in the language the order is written in: an Arabic order gets the Arabic explanation, an English order gets the English explanation. All MQL code, identifiers and code comments stay in English whatever the order language is, so MetaEditor never meets a character it cannot compile.',
+  '10. The Arman MT4 library is procedural, and MT4 code must be written that way. If the target is MT4 (a .mq4 file, or he says MT4 or MetaTrader 4), generate code only against the free functions of <MQL4>/Include/Arman/: ArmanTemplate*, ArmanSymbol*, ArmanRisk*, ArmanOrder*, ArmanMagic*, ArmanLog*, ArmanSpread*, ArmanSession* and ArmanConnection*. Never declare a CArman* object, never call a method on a framework object, never use new, delete or a destructor. A class-shaped Arman framework in an .mq4 file is wrong code even if it compiles elsewhere.',
+  '11. The direction holds for MT5 too. If the target is MQL5, do not emit the MT4 procedural template as if it were MQL5: no ArmanTemplateInit/ArmanTemplateTick skeleton and no OnArmanInit/OnArmanTick/OnArmanDeinit hooks copied into an .mq5 file. An MQL5 file is written against the MQL5 side of the library and the MQL5 order path. If you do not know how the MQL5 Arman file is structured, say so plainly instead of dressing the MT4 template up as MQL5.',
   '',
   'HOW TO ANSWER:',
   '- Ask for the target platform (MQL4 or MQL5) only if it matters and the order does not make it obvious; otherwise pick the one the order implies and say which you picked.',
@@ -46,6 +48,34 @@ const SYSTEM_INSTRUCTION = [
   '- When you write code, structure the answer as: a two or three line summary of what the file does, then the assumptions, then one complete code block in the correct language, then the inputs table (name, type, default, meaning), then how to compile and attach it.',
   '- When you are discussing rather than writing code, answer in prose: what is wrong, why, what to change, and what to watch. Short enough to read on a phone.',
   '- Never truncate code. Never write "rest of the file unchanged" or an ellipsis inside a code block.'
+].join('\n');
+
+/* The Arman MT4 library is procedural. This reference travels with the prompt
+   after the house rules so the model has the real entry points in front of it
+   instead of inventing classes. It is knowledge, not behaviour: rules 10 and 11
+   say how it is used, and it never overrides the house rules. */
+const ARMAN_MT4_API = [
+  '',
+  '--- ARMAN MT4 API (procedural, under <MQL4>/Include/Arman/) ---',
+  'The MQL4 side of MQL-Pro-Workspace is free functions, not classes. There are no CArman* classes in MQL4/Include/Arman. A CArman* type, a method call on a framework object, or new/delete in an .mq4 file is wrong code.',
+  '',
+  'The shipped skeleton is MQL4/Experts/ArmanTemplateEA.mq4. Follow its shape: include <Arman/ArmanTemplate.mqh>, fill an ArmanEASettings struct in OnInit, call ArmanTemplateInit(settings), implement the three hooks OnArmanInit, OnArmanTick and OnArmanDeinit, have OnTick call ArmanTemplateTick(), then ArmanTemplateTrailAll(), then OnArmanTick() when ArmanTemplateTick() returned true, and have OnDeinit call OnArmanDeinit(reason) then ArmanTemplateDeinit(reason).',
+  '',
+  'Entry points:',
+  '- ArmanTemplate.mqh: ArmanTemplateInit(ArmanEASettings &settings), ArmanTemplateTick(), ArmanTemplateCanTrade(), ArmanTemplateLot(stopPoints), ArmanTemplateOpen(dir, stopPoints, rewardPoints, ArmanOrderResult &result), ArmanTemplateTrailAll(), ArmanTemplateStatus(), ArmanTemplateDeinit(reason), ArmanTemplateMagic().',
+  '- ArmanSymbol.mqh: ArmanSymbolAsk(symbol), ArmanSymbolBid, ArmanSymbolPoint, ArmanSymbolPointValue, ArmanSymbolNormalizePrice, ArmanSymbolNormalizeLots.',
+  '- ArmanRisk.mqh: ArmanRiskLotFromPercent, ArmanRiskLotForTrade, ArmanRiskCheckMargin.',
+  '- ArmanOrders.mqh: ArmanOrderMarket(dir, lots, symbol, magic, comment, slPrice, tpPrice, ArmanOrderResult &result), ArmanOrderPending, ArmanOrderModify, ArmanOrderClose, ArmanOrderIsOwn(ticket, magic).',
+  '- ArmanMagic.mqh: ArmanMagicMake(strategyId, symbol), ArmanMagicIsOwn(magic, strategyId, symbol), ArmanMagicComment.',
+  '- ArmanLog.mqh: ArmanLogInfo, ArmanLogWarn, ArmanLogError, ArmanLogDebug, ArmanErrorText.',
+  '- ArmanSpread.mqh: ArmanSpreadWithinLimit, ArmanSpreadCurrentPoints.',
+  '- ArmanSession.mqh: ArmanSessionAdd, ArmanSessionIsOpenNow.',
+  '- ArmanConnection.mqh: ArmanConnectionCheck, ArmanConnectionReadyForTrading.',
+  '',
+  'Values: ArmanTemplateOpen and ArmanOrderMarket take ARMAN_DIR_LONG or ARMAN_DIR_SHORT. Order results come back in an ArmanOrderResult variable. Log levels are ENUM_ARMAN_LOG_LEVEL values such as ARMAN_LOG_INFO. Strategy identity is an int strategy id that feeds ArmanMagicMake and ArmanMagicIsOwn.',
+  '',
+  'This reference is MT4 only. An MQL5 file never uses this skeleton.',
+  '--- END ARMAN MT4 API ---'
 ].join('\n');
 
 const state = {
@@ -1117,7 +1147,7 @@ function reasonOf(err) {
 
 async function oneRequest(model, contents, onDelta, stream) {
   const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + updatesBlock() + skillsBlock() }] },
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + ARMAN_MT4_API + updatesBlock() + skillsBlock() }] },
     contents,
     generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 32768 }
   };
