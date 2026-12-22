@@ -268,3 +268,11 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0 6px}
   font-family:inherit;line-height:1.5;
 }
 #skillStatus .ss-ar{direction:rtl;text-align:right;margin-top:3px}
+
+/* ---------- stop button and dialog scrolling ---------- */
+.stop-btn{
+  background:#3a2224;border:1px solid #6b2b2b;color:#ffb4b0;border-radius:10px;
+  padding:11px 14px;font-size:13.5px;white-space:nowrap;
+}
+.stop-btn:hover{background:#4a2a2d;color:#fff}
+.sheet{max-height:calc(100dvh - 60px);overflow-y:auto}
