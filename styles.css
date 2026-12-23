@@ -335,3 +335,27 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0 6px}
   font-size:12.5px;
 }
 .fine > span[dir="rtl"]{display:block;margin-top:5px;line-height:1.6}
+
+/* ---------- soft page background (Smart Hedging Armor artwork) ----------
+   One fixed, blurred layer of the banner artwork behind everything, dimmed by
+   a navy radial mask so text, panels and controls keep their exact contrast.
+   No colour, font, spacing or control is changed by this block. */
+html{background:var(--bg)}
+body{background:transparent}
+body::before{
+  content:"";position:fixed;inset:-60px;z-index:-2;pointer-events:none;
+  background:url("bg-hedging-armor.webp") center 35%/cover no-repeat;
+  filter:blur(22px) saturate(.95) brightness(.9);
+  opacity:.45;
+}
+body::after{
+  content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:radial-gradient(120% 90% at 50% 28%,rgba(14,17,22,.10) 0%,rgba(14,17,22,.34) 45%,rgba(14,17,22,.58) 100%);
+}
+@media (max-width:820px){
+  body::before{
+    background-size:auto 130%;background-position:22% 28%;
+    filter:blur(24px) saturate(.95) brightness(.9);
+    opacity:.58;
+  }
+}
