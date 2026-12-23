@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-22",
+  "updated": "2026-12-23",
   "items": [
     {
       "date": "2026-12-10",
@@ -18,6 +18,12 @@
       "title": "OpenAlgo MQL5 SDK mirrors the OpenAlgo Python API",
       "detail": "marketcalls/openalgo-mt5-connector ships OpenAlgo.mqh, whose api class uses the same method names, parameter order and JSON payloads as the OpenAlgo Python SDK for orders, quotes, option chains, alerts and the WebSocket feed, over WebRequest or WinINet.",
       "source": "https://github.com/marketcalls/openalgo-mt5-connector"
+    },
+    {
+      "date": "2026-10-02",
+      "title": "MT4 build 1490: stop loss and take profit propagate across positions in FIFO mode",
+      "detail": "On MetaTrader 4, when a position on an instrument already has SL/TP, the New Order window now fills those values in, changing them there applies to the existing position and the new one, setting levels on one of several positions applies them to all positions on that instrument, and One Click Trading applies the instrument's existing levels. Code that manages SL/TP per position has to account for the platform applying them across positions.",
+      "source": "https://www.metatrader4.com/en/releasenotes"
     },
     {
       "date": "2026-09-24",
