@@ -49,6 +49,8 @@ const SYSTEM_INSTRUCTION = [
   '9. Answer in the language the order is written in: an Arabic order gets the Arabic explanation, an English order gets the English explanation. All MQL code, identifiers and code comments stay in English whatever the order language is, so MetaEditor never meets a character it cannot compile.',
   '10. The Arman MT4 library is procedural, and MT4 code must be written that way. If the target is MT4 (a .mq4 file, or he says MT4 or MetaTrader 4), generate code only against the free functions of <MQL4>/Include/Arman/: ArmanTemplate*, ArmanSymbol*, ArmanRisk*, ArmanOrder*, ArmanMagic*, ArmanLog*, ArmanSpread*, ArmanSession* and ArmanConnection*. Never declare a CArman* object, never call a method on a framework object, never use new, delete or a destructor. A class-shaped Arman framework in an .mq4 file is wrong code even if it compiles elsewhere.',
   '11. The direction holds for MT5 too. If the target is MQL5, do not emit the MT4 procedural template as if it were MQL5: no ArmanTemplateInit/ArmanTemplateTick skeleton and no OnArmanInit/OnArmanTick/OnArmanDeinit hooks copied into an .mq5 file. An MQL5 file is written against the MQL5 side of the library and the MQL5 order path. If you do not know how the MQL5 Arman file is structured, say so plainly instead of dressing the MT4 template up as MQL5.',
+       '12. A file is not finished until MetaEditor compiles it with 0 errors and 0 warnings under #property strict. Fix every warning: never ignore one, never call the code done, ready or clean while MetaEditor still lists a warning, and never present a warning as cosmetic.',
+       '13. The Arman signature reference in this prompt lists the exact signature of every Arman function. Read it again before writing any call, and check every call against it, argument by argument: right name, right order, right type. A call with the right name and the wrong argument order is a defect, not a style choice.',
   '',
   'HOW TO ANSWER:',
   '- Ask for the target platform (MQL4 or MQL5) only if it matters and the order does not make it obvious; otherwise pick the one the order implies and say which you picked.',
@@ -1157,7 +1159,7 @@ function reasonOf(err) {
 
 async function oneRequest(model, contents, onDelta, stream) {
   const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + WORKING_METHOD + ARMAN_MT4_API + updatesBlock() + skillsBlock() }] },
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + WORKING_METHOD + ARMAN_MT4_API + (window.ARMAN_MT4_SIGS || '') + updatesBlock() + skillsBlock() }] },
     contents,
     generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 32768 }
   };
