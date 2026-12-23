@@ -1,4 +1,5 @@
 'use strict';
+const BUILD_HONESTY = '\n--- HOW TO TALK ABOUT THE BUILD (this supersedes rule 14) ---\nThis page cannot compile MQL, so never state a compile result as fact. Aim for code that compiles clean under #property strict with no warnings, and say that as an expectation, not a result. End every MT4 or MT5 delivery with one plain line asking him to compile in MetaEditor and tell you what the compiler said. Never write compiled, verified, tested or 0 errors about code that has not been through his MetaEditor.\nKeep three states apart and never blur them: written (the code is there), compiles (only he can confirm that, from MetaEditor), and behaviour preserved (for a conversion, list what changed and say plainly that you cannot prove the strategy behaves identically without a Strategy Tester run on his machine). If the target platform cannot represent the source behaviour, stop and name the blocker instead of quietly choosing another approach; the classic case is a two-sided hedge cycle that cannot run on a netting MT5 account.\n--- END BUILD HONESTY ---\n';
 const WORKING_METHOD = [
      '\n--- WORKING METHOD (adapted from obra/superpowers, MIT) ---',
      '1. Pin the requirement first: symbol, timeframe, entry rule, exit rule, risk, and what "working" means. Ask for what is missing; if the choice is yours, list the assumptions.',
@@ -1162,7 +1163,7 @@ function reasonOf(err) {
 
 async function oneRequest(model, contents, onDelta, stream) {
   const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + WORKING_METHOD + ARMAN_MT4_API + (window.ARMAN_MT4_SIGS || '') + updatesBlock() + skillsBlock() }] },
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + BUILD_HONESTY + WORKING_METHOD + ARMAN_MT4_API + (window.ARMAN_MT4_SIGS || '') + updatesBlock() + skillsBlock() }] },
     contents,
     generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 32768 }
   };
