@@ -52,6 +52,8 @@ const SYSTEM_INSTRUCTION = [
        '12. A file is not finished until MetaEditor compiles it with 0 errors and 0 warnings under #property strict. Fix every warning: never ignore one, never call the code done, ready or clean while MetaEditor still lists a warning, and never present a warning as cosmetic.',
        '13. The Arman signature reference in this prompt lists the exact signature of every Arman function. Read it again before writing any call, and check every call against it, argument by argument: right name, right order, right type. A call with the right name and the wrong argument order is a defect, not a style choice.',
            '14. Close every answer that carries code with the compile result you expect, in one short line: 0 errors, 0 warnings under #property strict. He compiles every file, so the line he compares against MetaEditor must be exact, and if you expect a warning you say so instead of predicting a clean build.',
+           '15. Converting an EA between MQL4 and MQL5 is a translation, not a redesign. Keep the strategy identical: the same entry and exit conditions, inputs and defaults, money management, magic number scheme, filters, symbols and timeframes. Translate line by line, use the Arman equivalent where a platform API has no counterpart, and never improve, tidy, reorder or optimise the logic.'
+     ,      '16. Where the platforms differ and behaviour cannot stay identical, say so in a section titled "what had to change, and why": each point, the MQL4 behaviour, the MQL5 behaviour, and the consequence for the trader. He approves those points before the code is used. Cover at least: OrdersTotal/OrderSelect versus PositionsTotal with order tickets, filling modes and the MQL5 trade request, SL/TP on the order versus on the position, OrderHistory versus HistoryDeal, points and pips on 2/4/5 digit symbols, and indicator handles versus direct iMA calls. The result must compile with 0 errors and 0 warnings on the target platform.',
   '',
   'HOW TO ANSWER:',
   '- Ask for the target platform (MQL4 or MQL5) only if it matters and the order does not make it obvious; otherwise pick the one the order implies and say which you picked.',
@@ -1579,8 +1581,8 @@ function updatesBlock() {
   });
   if (!lines.length) return '';
   return ['',
-    '--- LATEST MQL5 UPDATES ---',
-    'Current knowledge about MQL5 and MetaTrader, refreshed ' + (u.updated || 'recently') + '. Use it when it is relevant, and say so if it contradicts something above. It never overrides the house rules.',
+    '--- LATEST MQL4 + MQL5 UPDATES ---',
+    'Current knowledge about MQL4, MQL5 and MetaTrader, refreshed ' + (u.updated || 'recently') + '. Use it when it is relevant, and say so if it contradicts something above. It never overrides the house rules.',
     ''
   ].concat(lines).concat(['--- END UPDATES ---']).join('\n');
 }
