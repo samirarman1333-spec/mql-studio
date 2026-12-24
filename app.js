@@ -94,6 +94,59 @@ const ARMAN_MT4_API = [
   '--- END ARMAN MT4 API ---'
 ].join('\n');
 
+/* The MQL5 side of the same library, read out of the shipped ArmanOrders.mqh.
+   The struct members are the part that matters: the signature block names the
+   functions but not the fields of the struct they fill, and a model that knows
+   ArmanOrderResult is a type will guess at what is inside it. It guessed with
+   MqlTradeResult's names, which look right and do not compile. */
+const ARMAN_MQL5_ORDERS = [
+  '',
+  '--- ARMAN MQL5 ORDERS (authoritative, read from MQL5/Include/Arman/ArmanOrders.mqh) ---',
+  'This is the MQL5 side of the same library. Its order functions take long tickets and fill an ArmanOrderResult. In an .mq5 file use these signatures, not the MQL4 ones.',
+  '',
+  'struct ArmanOrderResult has exactly these nine members and no others:',
+  '  bool ok',
+  '  ENUM_ARMAN_RESULT status   (ARMAN_OK, or ARMAN_ERR_UNKNOWN, ARMAN_ERR_SYMBOL, ARMAN_ERR_VOLUME, ARMAN_ERR_PRICE, ARMAN_ERR_MONEY, ARMAN_ERR_MARKET_CLOSED, ARMAN_ERR_NO_DATA, ARMAN_ERR_TIMEOUT)',
+  '  int retcode',
+  '  long orderTicket',
+  '  long dealTicket',
+  '  long positionTicket',
+  '  double volume',
+  '  double price',
+  '  string comment',
+  '',
+  'A member that is not in that list does not exist. Never write MqlTradeResult field names on this struct: MqlTradeResult has order, deal, retcode, comment, volume, price, while ArmanOrderResult has orderTicket, dealTicket, positionTicket. The names are close enough to look right and different enough not to compile.',
+  'ok is the library verdict, status says why it refused, retcode is the server answer unchanged. Read ok first; retcode == 0 on its own is not success.',
+  'Which ticket: an order ticket is the request, a position ticket is the open position it became. When the next call acts on the position - modify, close, magic or comment lookup, reconciliation - use positionTicket. Use orderTicket when the call acts on the order itself or on a pending order. The MQL4 OrderTicket() call on a selected order does not map to one field: decide from what the next line does with it.',
+  '',
+  'Order functions:',
+  '  void ArmanOrderResultClear(ArmanOrderResult &result)',
+  '  void ArmanOrderSetRetry(const int retries, const int delayMs)',
+  '  void ArmanOrderSetSlippage(const int points)',
+  '  string ArmanOrderComment(const string text)',
+  '  ENUM_ARMAN_RESULT ArmanOrderStatusFromRetcode(const int code)',
+  '  bool ArmanOrderErrorRetryable(const int code)',
+  '  bool ArmanOrderErrorAmbiguous(const int code)',
+  '  ENUM_ORDER_TYPE_FILLING ArmanOrderFillingMode(const string symbol)',
+  '  long ArmanOrderReconcile(const string symbol, const long magic, const ENUM_ARMAN_DIR dir, const datetime since)',
+  '  double ArmanOrderClampStop(const double price, const double level, const bool isStop, const string symbol, const ENUM_ARMAN_DIR dir)',
+  '  bool ArmanOrderValidate(const ENUM_ARMAN_DIR dir, const double lots, const string symbol="")',
+  '  string ArmanOrderErrorText(const int code)',
+  '  bool ArmanOrderSendRequest(MqlTradeRequest &request, const string symbol, const ENUM_ARMAN_DIR dir, const long magic, ArmanOrderResult &result)',
+  '  bool ArmanOrderMarket(const ENUM_ARMAN_DIR dir, const double lots, const string symbol, const long magic, const string comment, const double slPrice, const double tpPrice, ArmanOrderResult &result)',
+  '  bool ArmanOrderPending(const ENUM_ARMAN_PENDING kind, const ENUM_ARMAN_DIR dir, const double lots, const double price, const string symbol, const long magic, const string comment, const double slPrice, const double tpPrice, ArmanOrderResult &result)',
+  '  bool ArmanOrderModify(const long ticket, const double sl, const double tp, ArmanOrderResult &result)',
+  '  bool ArmanOrderClose(const long ticket, const double lots, ArmanOrderResult &result)',
+  '  bool ArmanOrderDelete(const long ticket, ArmanOrderResult &result)',
+  '  bool ArmanOrderIsOwn(const long ticket, const long magic)',
+  '  double ArmanOrderVolume(const long ticket)',
+  '  string ArmanOrderResultText(ArmanOrderResult &result)',
+  '',
+  'Ticket type: the MQL4 side takes int tickets, the MQL5 side takes long. ENUM_ARMAN_DIR is ARMAN_DIR_LONG, ARMAN_DIR_SHORT or ARMAN_DIR_NONE. ENUM_ARMAN_PENDING is ARMAN_PENDING_LIMIT or ARMAN_PENDING_STOP.',
+  'Still unknown, and never to be invented: the members of ArmanEASettings and ArmanRiskSettings, which live in ArmanTypes.mqh and are not in this block. If an order needs one of their fields, say which field you need instead of writing a name.',
+  '--- END ARMAN MQL5 ORDERS ---'
+].join('\n');
+
 const state = {
   conversations: [],
   activeId: null,
@@ -847,7 +900,7 @@ function renderModelSelect() {
   for (const m of sorted) {
     const o = document.createElement('option');
     o.value = m.name;
-    o.textContent = (m.display || m.name) + (m.name === recommended ? '  (recommended)' : '') + '  ·  ' + m.name;
+    o.textContent = (m.display || m.name) + (m.name === recommended ? '  (recommended)' : '') + (isLiteModel(m.name) ? '  (chat only)' : '') + '  ·  ' + m.name;
     if (m.name === state.settings.model) o.selected = true;
     sel.appendChild(o);
   }
@@ -1092,12 +1145,49 @@ function scoreModel(n) {
   return s;
 }
 
-/* The model the key returned first, then the best of the rest. */
-function candidateModels() {
+/* A lite model is cheap and quick for chat and is the wrong tool for a
+   conversion: asked to translate a whole file it answers "the file is too
+   large" and hands back a skeleton with the names missing. */
+function isLiteModel(name) { return /-flash-lite$/.test(String(name || '')); }
+
+function modelVersion(name) {
+  return parseFloat((String(name).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
+}
+
+/* The biggest model the key offers. A Pro beats a newer Flash or Flash-Lite:
+   gemini-3.1-flash-lite is newer than gemini-2.5-pro and much weaker, and
+   picking by version number is what answered a whole file with a skeleton. */
+function strongestModel(models) {
+  const names = (models || []).map(m => (typeof m === 'string' ? m : (m && m.name))).filter(Boolean);
+  if (!names.length) return '';
+  const stable = names.filter(n => !/preview|exp|thinking|tts|image|audio|live|latest/.test(n));
+  const pool = stable.length ? stable : names;
+  const byVersion = (a, b) => modelVersion(b) - modelVersion(a);
+  const pro = pool.filter(n => /-pro$/.test(n)).sort(byVersion);
+  if (pro.length) return pro[0];
+  const flash = pool.filter(n => /-flash$/.test(n)).sort(byVersion);
+  if (flash.length) return flash[0];
+  const rest = pool.filter(n => !isLiteModel(n)).sort(byVersion);
+  if (rest.length) return rest[0];
+  return pool.slice().sort(byVersion)[0] || '';
+}
+
+/* The model the key returned first, then the best of the rest. A conversion
+   gets its own order: the strongest model first, and no lite model at all. */
+function candidateModels(forConversion) {
   const listed = (state.settings.models || []).map(m => m.name).filter(Boolean);
   const risky = /preview|exp|thinking|tts|image|audio|live|latest/;
   const ver = n => parseFloat((String(n).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
   const out = [];
+  if (forConversion) {
+    /* Only Pro models, best first. A conversion never falls back to a flash or
+       a lite model: that is the failure this whole path exists to stop. */
+    const stable = listed.filter(n => !/preview|exp|thinking|tts|image|audio|live|latest/.test(n));
+    const pro = stable.filter(n => /-pro$/.test(n)).sort((a, b) => modelVersion(b) - modelVersion(a));
+    if (pro.length) return pro.slice(0, 2);
+    const best = strongestModel(listed);
+    return best ? [best] : [];
+  }
   if (state.settings.model) out.push(state.settings.model);
   const lite = listed
     .filter(n => /-flash-lite$/.test(n) && !risky.test(n) && out.indexOf(n) < 0)
@@ -1161,9 +1251,10 @@ function reasonOf(err) {
   return 'error';
 }
 
-async function oneRequest(model, contents, onDelta, stream) {
+async function oneRequest(model, contents, onDelta, stream, opts) {
+  opts = opts || {};
   const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + BUILD_HONESTY + WORKING_METHOD + ARMAN_MT4_API + (window.ARMAN_MT4_SIGS || '') + updatesBlock() + skillsBlock() }] },
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION + BUILD_HONESTY + WORKING_METHOD + ARMAN_MT4_API + ARMAN_MQL5_ORDERS + (window.ARMAN_MT4_SIGS || '') + updatesBlock() + skillsBlock() + (opts.systemExtra ? '\n' + opts.systemExtra : '') }] },
     contents,
     generationConfig: { temperature: 0.35, topP: 0.95, maxOutputTokens: 32768 }
   };
@@ -1288,6 +1379,10 @@ async function oneRequest(model, contents, onDelta, stream) {
       'جوجل خلص من غير أي نص' + (finish ? ' (' + finish + ')' : '') + '. جرب تاني أو اختار موديل تاني من الإعدادات.');
   }
   if (finish === 'MAX_TOKENS') {
+    if (opts.onCutoff === 'throw') {
+      throw userError('Google stopped at its output limit before this answer was complete' + (opts.partLabel ? ' (' + opts.partLabel + ')' : '') + ', so that part was not used and nothing half-converted was kept. Try again, or pick a bigger model in Settings.',
+        'جوجل وقف عند حد المخرجات قبل ما الجزء ده يكتمل' + (opts.partLabel ? ' (' + opts.partLabel + ')' : '') + '، فالجزء ده ماتستخدمش ومفيش نص ناقص اتحفظ. جرب تاني أو اختار موديل أكبر من الإعدادات.');
+    }
     full += '\n\n---\n**This answer was cut off: it reached the model\'s output limit.** Send "continue" to get the rest, or pick a bigger model in Settings.\n\n**الإجابة اتقطعت لأنها وصلت لحد المخرجات.** ابعت "continue" لبقية الكود، أو اختار موديل أكبر من الإعدادات.';
   }
   return full;
@@ -1295,20 +1390,21 @@ async function oneRequest(model, contents, onDelta, stream) {
 
 /* Streaming first; if Google answers with a 5xx, ask the same model
    again without live streaming before moving to another model. */
-async function withTransport(model, contents, onDelta) {
+async function withTransport(model, contents, onDelta, opts) {
   try {
-    return await oneRequest(model, contents, onDelta, true);
+    return await oneRequest(model, contents, onDelta, true, opts);
   } catch (err) {
     if (!(err && err.httpStatus >= 500)) throw err;
     onDelta('');
     setSendStatus('warn',
       '"' + model + '" is ' + whyUnusable(err) + ' (' + err.httpStatus + '). Asking the same model again without live streaming…',
       '"' + model + '" ' + whyUnusableAr(err) + ' (' + err.httpStatus + '). هعيد الطلب على نفس الموديل من غير بث مباشر…');
-    return await oneRequest(model, contents, onDelta, false);
+    return await oneRequest(model, contents, onDelta, false, opts);
   }
 }
 
-async function callGemini(conv, onDelta) {
+async function callGemini(conv, onDelta, opts) {
+  opts = opts || {};
   if (!apiKey) {
     throw userError('No API key saved. Open Settings, paste your Gemini key and press "Save key & load models".',
       'مفيش مفتاح API محفوظ. افتح الإعدادات والصق مفتاح Gemini ودوس "Save key & load models".');
@@ -1318,7 +1414,7 @@ async function callGemini(conv, onDelta) {
       'لسه مفيش موديل متختار. افتح الإعدادات ودوس "Refresh model list" واختار موديل.');
   }
 
-  const contents = conv.messages
+  const contents = opts.contents || conv.messages
     .filter(m => m.role === 'user' || m.role === 'assistant')
     .filter(m => m.content && m.content.trim())
     .map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
@@ -1326,7 +1422,7 @@ async function callGemini(conv, onDelta) {
     throw userError('There is nothing to send yet.', 'مفيش حاجة تتبعت لسه.');
   }
 
-  const models = candidateModels();
+  const models = candidateModels(!!opts.forConversion);
   if (!models.length) {
     throw userError('The model list is empty. Open Settings and press "Refresh model list".',
       'قائمة الموديلات فاضية. افتح الإعدادات ودوس "Refresh model list".');
@@ -1343,38 +1439,594 @@ async function callGemini(conv, onDelta) {
         'الموديل "' + models[0] + '" ماشتغلش مع المفتاح ده. بجرب "' + model + '" بداله…');
       onDelta('');
     }
-    try {
-      const text = await withTransport(model, contents, onDelta);
-      usedModel = model;
-      setSendStatus('ok', 'Answer received from ' + model + '.', 'وصل الرد من ' + model + '.');
-      if (state.settings.model !== model) {
-        state.settings.model = model;
-        saveAll();
-        renderModelSelect();
-        refreshUi();
-      }
-      return text;
-    } catch (err) {
-      lastErr = err;
-      onDelta('');
-      const switchable = isSwitchable(err);
-      const remaining = models.filter(function (n) { return tried.indexOf(n) < 0; });
-      if (!switchable || !remaining.length) {
-        if (switchable && remaining.length) {
-          err.nextModel = remaining[0];
-          err.model = model;
+    let waited = 0;
+    for (;;) {
+      try {
+        const text = await withTransport(model, contents, onDelta, opts);
+        usedModel = model;
+        setSendStatus('ok', 'Answer received from ' + model + '.', 'وصل الرد من ' + model + '.');
+        if (!opts.forConversion && state.settings.model !== model) {
+          state.settings.model = model;
+          saveAll();
+          renderModelSelect();
+          refreshUi();
         }
-        throw err;
+        return text;
+      } catch (err) {
+        lastErr = err;
+        onDelta('');
+        /* A conversion waits for the quota on the same model. Sending it to a
+           weaker model is what produced the skeleton in the first place. */
+        if (opts.forConversion && isRateLimited(err)) {
+          if (waited < CONVERSION_RATE_WAITS.length) {
+            const waitMs = CONVERSION_RATE_WAITS[waited++];
+            setSendStatus('warn',
+              'Google is rate-limiting "' + model + '" for this key. Waiting ' + Math.round(waitMs / 1000) + 's and asking the same model again: a conversion is not sent to a weaker model.',
+              'جوجل بيعمل rate limit على "' + model + '" للمفتاح ده. هستنى ' + Math.round(waitMs / 1000) + ' ثانية وهعيد على نفس الموديل: التحويل مش هيتبعت لموديل أضعف.');
+            await sleep(waitMs);
+            continue;
+          }
+          throw userError('Google is rate-limiting "' + model + '" for this key, so the conversion was stopped rather than sent to a weaker model. Nothing was converted. Wait a minute and press Try again, or raise the quota on the key.',
+            'جوجل بيعمل rate limit على "' + model + '" للمفتاح ده، فالتحويل اتوقف بدل ما يتبعت لموديل أضعف. مفيش حاجة اتحولت. استنى دقيقة ودوس Try again، أو ارفع الحصة على المفتاح.');
+        }
+        const switchable = isSwitchable(err);
+        const remaining = models.filter(function (n) { return tried.indexOf(n) < 0; });
+        if (!switchable || !remaining.length) {
+          if (switchable && remaining.length) {
+            err.nextModel = remaining[0];
+            err.model = model;
+          }
+          throw err;
+        }
+        const nextModel = remaining[0];
+        setSendStatus('warn',
+          '"' + model + '" is ' + whyUnusable(err) + ' (' + reasonOf(err) + '). Switching to "' + nextModel + '" and sending the same order again.',
+          '"' + model + '" ' + whyUnusableAr(err) + ' (' + reasonOf(err) + '). بحوّل إلى "' + nextModel + '" وببعت نفس الطلب تاني.');
+        break;
       }
-      const nextModel = remaining[0];
-      setSendStatus('warn',
-        '"' + model + '" is ' + whyUnusable(err) + ' (' + reasonOf(err) + '). Switching to "' + nextModel + '" and sending the same order again.',
-        '"' + model + '" ' + whyUnusableAr(err) + ' (' + reasonOf(err) + '). بحوّل إلى "' + nextModel + '" وببعت نفس الطلب تاني.');
     }
   }
   throw lastErr;
 }
 
+
+/* ------------------------------------------------------------------ *
+ * Conversions: MQL4 <-> MQL5
+ *
+ * A conversion is the one order where a shortened answer is worthless. Half
+ * a file cannot be compiled, and a skeleton that says "match these names
+ * yourself" is not a translation. So a conversion gets three things no other
+ * order gets: a model that can hold the whole file, a prompt contract that
+ * forbids shortening, and a split into parts when the file is too long to
+ * come back in one answer.
+ *
+ * Everything in this block is pure: it reads text and returns a plan.
+ * ---- conversion-module-start ----
+ */
+const CONVERSION_CHUNK_CHARS = 20000;
+
+/* Pro is slower and has tighter free-tier limits, so a rate-limited conversion
+   waits and asks the same model again instead of dropping to a weaker one. */
+const CONVERSION_RATE_WAITS = [20000, 45000, 90000];
+
+function sleep(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+function isRateLimited(err) {
+  if (!err) return false;
+  if (err.httpStatus === 429) return true;
+  return /RESOURCE_EXHAUSTED|rate limit|quota/i.test(String(err.apiMessage || '') + ' ' + String(err.raw || ''));
+}
+
+function platformName(ext) {
+  return ext === 'mq4' ? 'MQL4' : ext === 'mq5' ? 'MQL5' : String(ext || '').toUpperCase();
+}
+
+function lastUserText(conv) {
+  for (let i = conv.messages.length - 1; i >= 0; i--) {
+    if (conv.messages[i].role === 'user') return conv.messages[i].content || '';
+  }
+  return '';
+}
+
+/* composeOrder puts every attachment inside the order text between markers,
+   so the order text is the only thing the conversion path needs to read. */
+function attachedFilesFrom(text) {
+  const out = [];
+  const re = /^--- Attached file: (.+?) \(([\d,]+) characters\) ---$/gm;
+  let m;
+  while ((m = re.exec(text))) {
+    const start = m.index + m[0].length;
+    const end = text.indexOf('--- End of ' + m[1] + ' ---', start);
+    out.push({
+      name: m[1],
+      size: parseInt(String(m[2]).replace(/,/g, ''), 10) || 0,
+      text: end > start ? text.slice(start, end).replace(/^\r?\n/, '') : ''
+    });
+  }
+  return out;
+}
+
+/* An order is a conversion when it carries code and asks for the other
+   platform. A question about converting ("how would I move this to MQL5?")
+   carries no code and is left to the normal path. */
+function detectConversion(text) {
+  const order = String(text || '');
+  if (!order) return null;
+  const files = attachedFilesFrom(order);
+  const src4 = files.filter(f => /\.mq4$/i.test(f.name));
+  const src5 = files.filter(f => /\.mq5$/i.test(f.name));
+  const pair45 = /(?:mql\s*4|metatrader\s*4|\bmt4\b)[\s\S]{0,40}?(?:to|into|→|->|=>|>|إلى|لـ)\s*[\s\S]{0,12}?(?:mql\s*5|metatrader\s*5|\bmt5\b)/i.test(order);
+  const pair54 = /(?:mql\s*5|metatrader\s*5|\bmt5\b)[\s\S]{0,40}?(?:to|into|→|->|=>|>|إلى|لـ)\s*[\s\S]{0,12}?(?:mql\s*4|metatrader\s*4|\bmt4\b)/i.test(order);
+  const verb = /(?:^|[\s"'(])(?:convert|converted|converting|conversion|translate|translated|translation|port|ported|porting|migrate|migrated|migration)(?:[\s"'),.:;!?]|$)/i.test(order)
+    || /تحويل|حوّل|حول الملف|ترجم|انقل|تحويله/i.test(order);
+  let from = '';
+  let to = '';
+  if (pair45) { from = 'mq4'; to = 'mq5'; }
+  else if (pair54) { from = 'mq5'; to = 'mq4'; }
+  else if (verb && src4.length && !src5.length) { from = 'mq4'; to = 'mq5'; }
+  else if (verb && src5.length && !src4.length) { from = 'mq5'; to = 'mq4'; }
+  if (!to) return null;
+  const file = files.find(f => new RegExp('\\.' + from + '$', 'i').test(f.name)) || files[0] || null;
+  const source = (file && file.text) ? file.text : order;
+  const looksLikeCode = /#property|#include|void\s+On(?:Tick|Init|Deinit|Calculate)|int\s+init\s*\(|void\s+start\s*\(|double\s+[A-Za-z_]\w*\s*\(/i.test(source);
+  if (!looksLikeCode || source.length < 400) return null;
+  return { from: from, to: to, name: file ? file.name : '', source: source, files: files };
+}
+
+/* Split the source into whole top-level functions, then pack those into
+   parts. A function is never cut in half unless it is longer than a part on
+   its own. */
+function stripForBraces(line) {
+  return String(line)
+    .replace(/\/\/[^\n]*$/, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/'(?:\\.|[^'\\])*'/g, "''");
+}
+
+function looksLikeFunctionStart(line) {
+  const s = String(line).trim();
+  if (!s || s.charAt(0) === '#' || s.charAt(0) === '/' || s.charAt(0) === '*') return false;
+  if (/^(?:if|for|while|switch|else|do|return|case|default|class|struct|enum|typedef)\b/.test(s)) return false;
+  if (s.indexOf('(') < 0 || s.indexOf(')') < 0) return false;
+  if (s.indexOf(';') >= 0) return false;
+  return /^[A-Za-z_][\w:<>,\s\*&]*\s[\*&]?[A-Za-z_]\w*\s*\([^;{}]*\)\s*$/.test(s);
+}
+
+function functionNameOf(segment) {
+  const lines = String(segment).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    const m = lines[i].match(/([A-Za-z_]\w*)\s*\(/);
+    return m ? m[1] : '';
+  }
+  return '';
+}
+
+function labelOf(segments) {
+  const names = segments.map(functionNameOf).filter(Boolean);
+  if (!names.length) return 'the head of the file';
+  if (names.length <= 3) return names.join(', ');
+  return names.slice(0, 3).join(', ') + ' and ' + (names.length - 3) + ' more';
+}
+
+function sliceByLines(segment, limit) {
+  const lines = String(segment).split('\n');
+  const name = functionNameOf(segment) || 'one long function';
+  const out = [];
+  let cur = [];
+  let size = 0;
+  for (let i = 0; i < lines.length; i++) {
+    cur.push(lines[i]);
+    size += lines[i].length + 1;
+    if (size >= limit) { out.push({ text: cur.join('\n'), label: name + ' (lines ' + (i + 2 - cur.length) + '-' + (i + 1) + ')' }); cur = []; size = 0; }
+  }
+  if (cur.length) out.push({ text: cur.join('\n'), label: name + ' (to the end)' });
+  return out;
+}
+
+function splitAtFunctionBoundaries(source, limit) {
+  const lines = source.split('\n');
+  const segments = [];
+  let buf = [];
+  let gap = '';
+  let depth = 0;
+  let open = false;
+  let opened = false;
+  /* Blank lines between functions belong to the function that follows, so the
+     parts joined back together are the file again, character for character. */
+  const push = () => {
+    if (!buf.length) return;
+    const body = buf.join('\n');
+    buf = [];
+    if (!body.trim()) { gap += body + '\n'; return; }
+    segments.push(gap + body);
+    gap = '';
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!open && depth === 0 && looksLikeFunctionStart(line)) { push(); open = true; opened = false; }
+    buf.push(line);
+    const code = stripForBraces(line);
+    for (let c = 0; c < code.length; c++) {
+      if (code.charAt(c) === '{') depth++;
+      else if (code.charAt(c) === '}') depth--;
+    }
+    if (depth > 0) opened = true;
+    /* A signature whose brace is on the next line is not a finished function:
+       the segment closes when its body closes, not when the signature ends. */
+    if (open && opened && depth <= 0) { depth = 0; open = false; opened = false; push(); }
+  }
+  push();
+  if (gap) { if (segments.length) segments[segments.length - 1] += gap; else segments.push(gap); }
+
+  let header = '';
+  const items = segments.slice();
+  if (items.length && !looksLikeFunctionStart(String(items[0]).split('\n')[0])) header = items.shift();
+
+  const parts = [];
+  let cur = [];
+  const flush = () => {
+    if (!cur.length) return;
+    const body = cur.join('\n');
+    parts.push({ text: (parts.length === 0 && header ? header + '\n' + body : body), label: labelOf(cur) });
+    cur = [];
+  };
+  const headerCost = header ? header.length : 0;
+  for (const seg of items) {
+    if (seg.length > limit) {
+      flush();
+      for (const chunk of sliceByLines(seg, limit)) {
+        parts.push({ text: (parts.length === 0 && header ? header + '\n' : '') + chunk.text, label: chunk.label });
+      }
+      continue;
+    }
+    const size = cur.reduce((n, s) => n + s.length, 0) + (parts.length === 0 ? headerCost : 0);
+    if (cur.length && size + seg.length > limit) flush();
+    cur.push(seg);
+  }
+  flush();
+  return { parts: parts, header: header };
+}
+
+function planConversion(info) {
+  const source = String(info.source || '').replace(/\r\n/g, '\n');
+  if (source.length <= CONVERSION_CHUNK_CHARS) {
+    return { parts: [{ text: source, label: 'the whole file' }], header: '', split: false };
+  }
+  const split = splitAtFunctionBoundaries(source, CONVERSION_CHUNK_CHARS);
+  if (split.parts.length < 2) {
+    return { parts: [{ text: source, label: 'the whole file' }], header: '', split: false };
+  }
+  return { parts: split.parts, header: split.header, split: true };
+}
+
+function conversionContract(info) {
+  return [
+    '',
+    '--- CONVERSION CONTRACT (this order is a conversion; it outranks brevity) ---',
+    'This order converts ' + (info.name || 'an EA') + ' from ' + platformName(info.from) + ' to ' + platformName(info.to) + '. The trader compiles the answer as it is, so the answer is the file.',
+    '1. Return the ENTIRE converted file: every #property, every #include, every input/extern, every global and every function, in the order the source has them.',
+    '2. No elisions of any kind: no "...", no "rest unchanged", no "same as above", no placeholder comment standing in for a body, no shortened function, no renamed helper, no summary, no skeleton, no "match these names yourself".',
+    '3. Length is not a reason to shorten. The source length is the answer length. If the whole file cannot fit in one answer, stop at a clean function boundary, say exactly which function you stopped at and that the file is incomplete; never return a partial file as if it were complete.',
+    '4. Translate, do not redesign: same logic, same numbers, same defaults, same order of operations. No optimisation, no tidying, no reordering.',
+    '5. Keep every input name and every function name from the source, except where the platform itself requires a different name (init, start, deinit), and list those in one line.',
+    '6. After the code block, one line: what you did not translate, or "nothing left out".',
+    '7. Never invent a field on an Arman struct. The signature block lists functions, not the members of the structs they take, so a field you cannot see in the source is a guess: use only members the source already writes. If a value you need is not a member you can see, say which value you need instead of writing a field name.',
+    '--- END CONVERSION CONTRACT ---'
+  ].join('\n');
+}
+
+function partRules(info, index, total, header) {
+  if (total <= 1) return '';
+  const out = [
+    '',
+    '--- THIS ANSWER IS PART ' + index + ' OF ' + total + ' ---',
+    'The file is too long to convert in one answer, so it was split at its own function boundaries. Convert only the code in this part.',
+    '- Return only the converted code for this part: no inputs table, no compile note, no summary before the code. One short line after the code is enough.',
+    '- Do not add #property, #include, input/extern declarations or global variables that are not already in this part.',
+    '- Do not add OnInit, OnTick, OnDeinit or any entry point that is not in this part, and do not close a brace that belongs to another part.',
+    '- Keep every function in this part, in this order, with the same names and the same parameters.',
+    '- The parts are joined back in this order. Do not mention the other parts, do not repeat anything from them, and do not write "continues in the next part".',
+    '--- END PART ' + index + ' OF ' + total + ' ---'
+  ];
+  if (header && index > 1) {
+    out.push('');
+    out.push('--- CONTEXT ONLY, DO NOT CONVERT AND DO NOT REPEAT (the head of the same file, already converted in part 1) ---');
+    out.push(header.length > 6000 ? header.slice(0, 6000) + '\n// ...' : header);
+    out.push('--- END CONTEXT ---');
+  }
+  return out.join('\n');
+}
+
+function partPrompt(info, part, index, total) {
+  return 'Convert part ' + index + ' of ' + total + ' of ' + (info.name || 'the EA') + ' from ' + platformName(info.from) + ' to ' + platformName(info.to) +
+    '. This part covers: ' + part.label + '.\n\n```' + (info.from === 'mq5' ? 'mql5' : 'mql4') + '\n' + part.text + '\n```';
+}
+
+function codeBlocks(text) {
+  const out = [];
+  const re = /```[A-Za-z0-9_+#.-]*[ \t]*\r?\n([\s\S]*?)```/g;
+  let m;
+  while ((m = re.exec(String(text || '')))) out.push(m[1]);
+  return out;
+}
+
+function extractCode(text) {
+  const blocks = codeBlocks(text);
+  if (!blocks.length) return String(text || '').replace(/^\s+|\s+$/g, '');
+  let best = '';
+  for (const b of blocks) if (b.length > best.length) best = b;
+  return best.replace(/\s+$/, '');
+}
+
+function stripCode(text) {
+  return String(text || '')
+    .replace(/```[A-Za-z0-9_+#.-]*[ \t]*\r?\n[\s\S]*?```/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/* The mechanical half of a conversion, listed rather than rewritten.
+   Every entry is an MQL4-only construct and the MQL5 call that replaces it.
+   Nothing here edits the file: a rule that rewrites a line wrongly compiles
+   and then trades differently, which is worse than a line left for the model.
+   The list is what the trader checks by eye instead of re-reading the file. */
+const MQL4_CONSTRUCTS = [
+  { re: /\bMarketInfo\s*\(/, name: 'MarketInfo', mql5: 'SymbolInfoDouble / SymbolInfoInteger', to: [/SymbolInfoDouble/, /SymbolInfoInteger/] },
+  { re: /\bOrderSend\s*\(/, name: 'OrderSend (MQL4 eleven-argument form)', mql5: 'MqlTradeRequest + OrderSend(request, result)', to: [/MqlTradeRequest/, /TRADE_ACTION_/] },
+  { re: /\bOrderSelect\s*\(/, name: 'OrderSelect', mql5: 'PositionSelectByTicket / HistoryDealSelect', to: [/PositionSelect/, /HistoryDeal/] },
+  { re: /\bOrdersTotal\s*\(/, name: 'OrdersTotal', mql5: 'PositionsTotal', to: [/PositionsTotal/] },
+  { re: /\bOrdersHistoryTotal\s*\(/, name: 'OrdersHistoryTotal', mql5: 'HistoryDealsTotal', to: [/HistoryDealsTotal/] },
+  { re: /\bOrderClose\s*\(/, name: 'OrderClose', mql5: 'OrderSend with TRADE_ACTION_DEAL', to: [/TRADE_ACTION_DEAL/] },
+  { re: /\bOrderModify\s*\(/, name: 'OrderModify', mql5: 'OrderSend with TRADE_ACTION_SLTP', to: [/TRADE_ACTION_SLTP/] },
+  { re: /\bOrderDelete\s*\(/, name: 'OrderDelete', mql5: 'OrderSend with TRADE_ACTION_REMOVE', to: [/TRADE_ACTION_REMOVE/] },
+  { re: /\bOrderMagicNumber\s*\(/, name: 'OrderMagicNumber', mql5: 'PositionGetInteger(POSITION_MAGIC)', to: [/POSITION_MAGIC/] },
+  { re: /\bOrderComment\s*\(/, name: 'OrderComment', mql5: 'PositionGetString(POSITION_COMMENT)', to: [/POSITION_COMMENT/] },
+  { re: /\bOrderSymbol\s*\(/, name: 'OrderSymbol', mql5: 'PositionGetString(POSITION_SYMBOL)', to: [/POSITION_SYMBOL/] },
+  { re: /\bRefreshRates\s*\(/, name: 'RefreshRates', mql5: 'SymbolInfoTick', to: [/SymbolInfoTick/] },
+  { re: /\biMA\s*\(/, name: 'iMA', mql5: 'iMA handle + CopyBuffer', to: [/CopyBuffer/] },
+  { re: /\bi(?:ATR|RSI|CCI|ADX|MACD|Stochastic|Bands|Momentum|WPR|OBV|SAR|StdDev|Ichimoku|Envelopes|Force|BearsPower|BullsPower|DeMarker|OsMA|MFI|Alligator|Fractals|Gator|MarketFacilitationIndex)\s*\(/, name: 'indicator call (iATR, iRSI, iMACD and the rest)', mql5: 'indicator handle + CopyBuffer', to: [/CopyBuffer/] },
+  { re: /\bi(?:Time|Open|High|Low|Close|Volume|Bars)\s*\(/, name: 'iTime / iOpen / iHigh / iLow / iClose / iVolume / iBars', mql5: 'CopyTime / CopyRates / iBars handle', to: [/CopyTime/, /CopyRates/, /Bars\s*\(/] },
+  { re: /\biCustom\s*\(/, name: 'iCustom', mql5: 'iCustom handle + CopyBuffer', to: [/CopyBuffer/] },
+  { re: /\b(?:Bid|Ask)\b/, name: 'Bid / Ask', mql5: 'SymbolInfoDouble(SYMBOL_BID / SYMBOL_ASK)', to: [/SYMBOL_BID/, /SYMBOL_ASK/, /SymbolInfoTick/] },
+  { re: /\b(?:Point|Digits)\b/, name: 'Point / Digits', mql5: '_Point / _Digits or SymbolInfoInteger(SYMBOL_DIGITS)', to: [/_Point/, /_Digits/, /SYMBOL_DIGITS/] },
+  { re: /#property\s+strict/, name: '#property strict', mql5: 'dropped: MQL5 has no such directive', to: [/^((?!#property\s+strict)[\s\S])*$/] },
+  { re: /^\s*(?:int|void)\s+init\s*\(\s*\)/, name: 'int init()', mql5: 'int OnInit()', to: [/OnInit/] },
+  { re: /^\s*void\s+start\s*\(\s*\)/, name: 'void start()', mql5: 'void OnTick()', to: [/OnTick/] },
+  { re: /^\s*void\s+deinit\s*\(\s*\)/, name: 'void deinit()', mql5: 'void OnDeinit(const int reason)', to: [/OnDeinit/] }
+];
+
+/* A signature block lists functions, not the members of the structs they take,
+   so the model guesses at fields: result.order, a member ArmanOrderResult does
+   not have. That compiles-adjacent and looks right, which is worse than a
+   skeleton. Any member written on an Arman-typed variable that the source never
+   writes is a guess, and it is named before he compiles instead of after. */
+function stripToCode(text) {
+  return String(text || '').split('\n').map(stripForBraces).join('\n');
+}
+
+/* The members the shipped header clears and reads. A member outside this list
+   on a variable of that type is invented even if it looks plausible. */
+const ARMAN_KNOWN_MEMBERS = {
+  ArmanOrderResult: ['ok', 'status', 'retcode', 'orderTicket', 'dealTicket', 'positionTicket', 'volume', 'price', 'comment']
+};
+
+function armanTypedNames(text) {
+  const names = {};
+  const code = stripToCode(text);
+  const re = /\b(Arman[A-Za-z0-9_]*)\b\s*(?:&|const\s+)?\s*([A-Za-z_]\w*)\s*[;,\)]/g;
+  let m;
+  while ((m = re.exec(code))) {
+    if (m[2] && !/^(?:const|static|return)$/.test(m[2])) names[m[2]] = m[1];
+  }
+  return names;
+}
+
+function memberAccesses(text) {
+  const out = [];
+  const lines = String(text || '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const code = stripForBraces(lines[i]);
+    if (!code.trim()) continue;
+    const re = /\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)/g;
+    let m;
+    while ((m = re.exec(code))) out.push({ owner: m[1], member: m[2], line: i + 1 });
+  }
+  return out;
+}
+
+function inventedMembers(source, code) {
+  const sourceMembers = {};
+  for (const a of memberAccesses(source)) sourceMembers[a.member] = 1;
+  const typed = {};
+  const fromSource = armanTypedNames(source);
+  const fromCode = armanTypedNames(code);
+  for (const k in fromSource) typed[k] = fromSource[k];
+  for (const k in fromCode) if (!typed[k]) typed[k] = fromCode[k];
+  const out = [];
+  const seen = {};
+  for (const a of memberAccesses(code)) {
+    const type = typed[a.owner];
+    if (!type) continue;
+    const known = ARMAN_KNOWN_MEMBERS[type];
+    /* Two ways to be wrong: a field the source never writes, and a field the
+       shipped header does not have. The second is certain, the first is a guess
+       that is usually right. */
+    const notInSource = !sourceMembers[a.member];
+    const notInHeader = known ? known.indexOf(a.member) < 0 : false;
+    if (!notInSource && !notInHeader) continue;
+    const key = a.owner + '.' + a.member;
+    if (seen[key]) continue;
+    seen[key] = 1;
+    out.push({ name: key, line: a.line, type: type, certain: notInHeader });
+  }
+  return out;
+}
+
+function inventedReport(source, code) {
+  const bad = inventedMembers(source, code);
+  if (!bad.length) return '';
+  const shown = bad.slice(0, 12).map(x => x.name + ' (line ' + x.line + ')').join(', ');
+  const certain = bad.filter(x => x.certain).map(x => x.name);
+  const tail = certain.length
+    ? ' ' + certain.join(', ') + (certain.length === 1 ? ' is' : ' are') + ' not in the shipped struct at all, so that will not compile: ArmanOrderResult has ok, status, retcode, orderTicket, dealTicket, positionTicket, volume, price and comment, and nothing else.'
+    : ' The signature block lists functions, not the members of their structs, so a field you cannot see in the source is a guess. Check it against the header before compiling.';
+  return '**Invented members** — ' + bad.length + (bad.length === 1 ? ' field' : ' fields') +
+    ' written on an Arman type: ' + shown + (bad.length > 12 ? ', …' : '') + '.' + tail;
+}
+
+function mechanicalAudit(source) {
+  const lines = String(source || '').split('\n');
+  const found = [];
+  for (const item of MQL4_CONSTRUCTS) {
+    const hits = [];
+    for (let i = 0; i < lines.length; i++) {
+      const code = stripForBraces(lines[i]);
+      if (!code.trim()) continue;
+      if (item.re.test(code)) hits.push(i + 1);
+    }
+    if (hits.length) found.push({ name: item.name, mql5: item.mql5, to: item.to, lines: hits });
+  }
+  return found;
+}
+
+/* What the trader can check by eye, instead of re-reading the whole file. */
+function auditReport(source, code) {
+  const found = mechanicalAudit(source);
+  if (!found.length) return '';
+  let total = 0;
+  const rows = [];
+  for (const item of found) {
+    total += item.lines.length;
+    const addressed = item.to.some(re => re.test(code));
+    const shown = item.lines.slice(0, 8).join(', ') + (item.lines.length > 8 ? ', …' : '');
+    rows.push('- ' + item.name + ' — ' + item.lines.length + (item.lines.length === 1 ? ' line' : ' lines') +
+      ' (' + shown + ') → ' + item.mql5 + ': ' + (addressed ? 'present in the converted code' : 'NOT in the converted code — read these lines'));
+  }
+  return '**Mechanical audit** — ' + total + ' lines carry an MQL4-only construct. No line was rewritten by a rule: the whole file went to the model, so this is the mechanical half listed for you to check by eye.\n\n' + rows.join('\n');
+}
+
+/* The names a file declares: inputs, #defines and top-level functions. This
+   is what the completeness check compares against the converted code. */
+function declaredNames(src) {
+  const names = [];
+  const seen = {};
+  const add = n => { if (n && n.length > 1 && !seen[n]) { seen[n] = 1; names.push(n); } };
+  let m;
+  const reInput = /^[ \t]*(?:input|extern|sinput)\s+[A-Za-z_][\w:<>,\s\*&]*?\s([A-Za-z_]\w*)\s*(?:=[^;]*)?;/gm;
+  while ((m = reInput.exec(src))) add(m[1]);
+  const reDefine = /^[ \t]*#define\s+([A-Za-z_]\w*)/gm;
+  while ((m = reDefine.exec(src))) add(m[1]);
+  const reFunc = /^[ \t]*[A-Za-z_][\w:<>,\s\*&]*?\s[\*&]?([A-Za-z_]\w*)\s*\([^;{}]*\)\s*$/gm;
+  while ((m = reFunc.exec(src))) {
+    const n = m[1];
+    if (!/^(?:if|for|while|switch|return|sizeof|new|delete|catch|operator)$/.test(n)) add(n);
+  }
+  return names;
+}
+
+/* The platform renames the three entry points; anything else that disappears
+   is a real gap in the answer. */
+const CONVERSION_RENAMES = { init: 'OnInit', start: 'OnTick', deinit: 'OnDeinit' };
+
+function completenessReport(source, code) {
+  const names = declaredNames(source);
+  const missing = [];
+  for (const n of names) {
+    const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const alt = CONVERSION_RENAMES[n];
+    const hit = new RegExp('\\b' + esc + '\\b').test(code);
+    const hitAlt = alt ? new RegExp('\\b' + alt + '\\b').test(code) : false;
+    if (!hit && !hitAlt) missing.push(n);
+  }
+  return { total: names.length, missing: missing };
+}
+
+function lineCount(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  return s.split('\n').length;
+}
+
+/* Join the parts into one file and say plainly what was checked. */
+function finishConversion(single, info, plan, answers) {
+  let code;
+  let notes;
+  if (single) {
+    code = extractCode(single);
+    notes = stripCode(single);
+  } else {
+    code = answers.map(extractCode).join('\n\n');
+    notes = answers.map(stripCode).filter(Boolean).join('\n\n');
+  }
+  const check = completenessReport(info.source, code);
+  const inLines = lineCount(info.source);
+  const outLines = lineCount(code);
+  const model = usedModel || modelLabel();
+  const head = 'Converted ' + (info.name || 'the file') + ' from ' + platformName(info.from) + ' to ' + platformName(info.to) + ' with ' + model + '.' +
+    (plan.parts.length > 1
+      ? ' The file was too long for one answer, so it went through in ' + plan.parts.length + ' parts, split at its own function boundaries and joined back in the original order.'
+      : '');
+  const block = '```' + (info.to === 'mq5' ? 'mql5' : 'mql4') + '\n' + code + '\n```';
+  const checkLine = '**Completeness check** — ' + (check.total - check.missing.length) + ' of ' + check.total +
+    ' names declared in the source appear in the converted code (' + inLines + ' lines in, ' + outLines + ' out).' +
+    (check.missing.length
+      ? ' Not found: ' + check.missing.join(', ') + '. That is a gap in the answer, not a style choice: send "convert the missing names" and I will do them again.'
+      : ' Nothing is missing.');
+  const notesBlock = notes ? '**What changed, part by part**\n\n' + notes : '';
+  const audit = auditReport(info.source, code);
+  const invented = inventedReport(info.source, code);
+  const compile = '**This file has not been compiled.** Compile it in MetaEditor and tell me what the compiler said.';
+  return [head, block, checkLine, notesBlock, invented, audit, compile].filter(Boolean).join('\n\n');
+}
+
+/* Run a conversion: one request when the file fits, one request per part when
+   it does not, then one answer that holds the whole file. */
+async function convertOrder(conv, info, onDelta) {
+  const plan = planConversion(info);
+  const total = plan.parts.length;
+  if (total === 1) {
+    const text = await callGemini(conv, onDelta, {
+      forConversion: true,
+      systemExtra: conversionContract(info)
+    });
+    return finishConversion(text, info, plan, []);
+  }
+  const answers = [];
+  for (let i = 0; i < total; i++) {
+    const part = plan.parts[i];
+    const label = 'part ' + (i + 1) + ' of ' + total + ' — ' + part.label;
+    onDelta('Converting ' + label + '…\n\n· بحوّل ' + label + '…');
+    const contents = [{ role: 'user', parts: [{ text: partPrompt(info, part, i + 1, total) }] }];
+    let answer;
+    try {
+      answer = await callGemini(conv, function () {}, {
+        forConversion: true,
+        contents: contents,
+        systemExtra: conversionContract(info) + partRules(info, i + 1, total, i === 0 ? '' : plan.header),
+        onCutoff: 'throw',
+        partLabel: label
+      });
+    } catch (err) {
+      const e = err && err.userError ? err : userError(
+        'Part ' + (i + 1) + ' of ' + total + ' did not come back, so the file is not complete and nothing was kept. ' + ((err && err.message) || ''),
+        'الجزء ' + (i + 1) + ' من ' + total + ' مارجعش، فالملف مش كامل ومفيش حاجة اتحفظت. ' + ((err && err.message) || ''));
+      throw e;
+    }
+    const code = extractCode(answer);
+    if (!code || code.length < 40) {
+      throw userError(
+        'Part ' + (i + 1) + ' of ' + total + ' came back without code, so the file would have a hole in it and nothing was kept. Try again.',
+        'الجزء ' + (i + 1) + ' من ' + total + ' رجع من غير كود، فالملف كان هيبقى فيه فراغ ومفيش حاجة اتحفظت. جرب تاني.');
+    }
+    answers.push(answer);
+  }
+  return finishConversion('', info, plan, answers);
+}
+/* ---- conversion-module-end ---- */
 
 /* ----------------------------- skills ----------------------------- */
 
@@ -1997,6 +2649,26 @@ async function send() {
     return;
   }
 
+  const conversion = detectConversion(text);
+  if (conversion) {
+    if (!(state.settings.models || []).length) await loadModels(false);
+    const best = strongestModel(state.settings.models);
+    const now = state.settings.model;
+    if (best && now && isLiteModel(now) && best !== now) {
+      setSendStatus('info',
+        'This is a conversion, so it runs on "' + best + '", not on the lite model in the dropdown: a lite model answers a long file with a skeleton. Your chat default stays "' + now + '".',
+        'الطلب ده تحويل، فهيمشي على "' + best + '" مش على الموديل الخفيف اللي في القائمة: الموديل الخفيف بيرد على الملف الطويل بهيكل مختصر. اختيارك للمحادثة فضل "' + now + '".');
+    } else if (best && now && best !== now) {
+      setSendStatus('info',
+        'This is a conversion, so it runs on "' + best + '" (the strongest model on your key for code), whatever is selected in the dropdown. Your chat default stays "' + now + '".',
+        'الطلب ده تحويل، فهيمشي على "' + best + '" (أقوى موديل على مفتاحك للكود) مهما كان المختار في القائمة. اختيارك للمحادثة فضل "' + now + '".');
+    } else if (best && isLiteModel(best)) {
+      setSendStatus('warn',
+        'This key offers no model bigger than a lite one, so a long conversion will probably come back shortened. Watch the completeness check at the end of the answer.',
+        'المفتاح ده مفيهوش موديل أكبر من الخفيف، فالتحويل الطويل غالباً هيرجع مختصر. بص على فحص الاكتمال في آخر الإجابة.');
+    }
+  }
+
   conv.messages.push({ role: 'user', content: text, ts: Date.now() });
   if (!conv.title || conv.title === 'New order') conv.title = titleFrom(text);
   conv.updatedAt = Date.now();
@@ -2043,7 +2715,10 @@ async function runTurn(conv) {
       placeholder.content = txt;
       paintLast(txt, true);
     };
-    const answer = await callGemini(conv, paint);
+    const conversion = detectConversion(lastUserText(conv));
+    const answer = conversion
+      ? await convertOrder(conv, conversion, paint)
+      : await callGemini(conv, paint);
     placeholder.content = answer;
     delete placeholder.pending;
     conv.updatedAt = Date.now();
