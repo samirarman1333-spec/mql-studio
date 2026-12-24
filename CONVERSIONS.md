@@ -8,9 +8,11 @@ for that one kind of order.
 ## 1. The model is chosen for the job, not from the dropdown
 
 A conversion never runs on a lite model. `candidateModels(forConversion)` returns
-Pro models only, best version first, and a Pro beats a newer Flash or Flash-Lite:
-`gemini-3.1-flash-lite` is newer than `gemini-2.5-pro` and much weaker, and picking
-by version number is what answered a whole file with a skeleton.
+Pro models only, best version first, and a Pro beats a newer Flash or Flash-Lite.
+This is not hypothetical: his key carries `gemini-3.5-flash-lite`, which is newer
+than `gemini-2.5-pro` and much weaker, and a version-number rule picks the lite one
+every time. Ranking by family first (Pro, then Flash, then the rest) is what keeps
+a conversion on a model that can hold the file.
 
 The dropdown labels a lite model "(chat only)", the status line names the model the
 conversion runs on, and the saved chat default is not changed by a conversion.
@@ -65,7 +67,30 @@ helper. It does not catch: a body translated wrongly, a wrong argument order, a
 lost edge case. It is a coverage check on names, not a proof of equivalence. Only
 MetaEditor and a Strategy Tester run on his machine can speak to behaviour.
 
-## 6. The mechanical audit lists, it does not rewrite
+## 6. Invented struct members are named before he compiles
+
+A signature block lists functions, not the members of the structs they take. So the
+model knows `ArmanOrderResult` is a type and guesses what is inside it, and writes
+`result.order`, which does not exist. That compiles-adjacent and reads correctly,
+which is worse than a skeleton: MetaEditor says "undeclared identifier order" and
+the trader has to work out where it came from.
+
+Two guards:
+
+- The prompt: rule 7 of the contract says a field you cannot see in the source is a
+  guess, use only members the source already writes, and name the value you need
+  instead of inventing a field for it.
+- The check: `inventedReport` reads every `name.member` in the converted code,
+  keeps the ones whose variable is declared as an Arman type in the source or the
+  answer, and reports any member the source never writes, with its line number.
+
+It catches the guess; it cannot know the real member list. That is why the struct
+definitions belong in the signature block next to the functions, and until they are
+there the report says so and asks for the struct. It also lists a legitimately new
+field, because it compares against the source rather than a header; the wording
+says "check these", not "these are wrong".
+
+## 7. The mechanical audit lists, it does not rewrite
 
 `auditReport` finds every MQL4-only construct in the source (MarketInfo, OrderSend,
 OrderSelect, the indicator calls, iTime/iClose, Bid/Ask, Point/Digits, the old
