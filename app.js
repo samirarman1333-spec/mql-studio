@@ -175,6 +175,10 @@ function loadAll() {
       if (parsed && parsed.settings) {
         state.settings.model = parsed.settings.model || '';
         state.settings.models = Array.isArray(parsed.settings.models) ? parsed.settings.models : [];
+        /* A model saved before the list was filtered can be an image model.
+           Drop it here so the app picks a text model instead of trying it. */
+        if (state.settings.model && !isTextModel(state.settings.model)) state.settings.model = '';
+        state.settings.models = state.settings.models.filter(m => isTextModel(m.name));
       }
       if (parsed && parsed.pendingTurn) state.pendingTurn = parsed.pendingTurn;
     }
@@ -902,7 +906,9 @@ function renderModelSelect() {
     o.value = m.name;
     const tag = m.name !== recommended ? ''
       : isLiteModel(m.name) ? '  (the only model on this key, chat only)' : '  (recommended)';
-    o.textContent = (m.display || m.name) + tag + (isLiteModel(m.name) && m.name !== recommended ? '  (chat only)' : '') + '  ·  ' + m.name;
+    /* The id first: "gemini-3-pro-image-preview" reads like what it is, where
+       "Nano Banana Pro" reads like the best model in the list. */
+    o.textContent = m.name + tag + (isLiteModel(m.name) && m.name !== recommended ? '  (chat only)' : '') + (m.display ? '  ·  ' + m.display : '');
     if (m.name === state.settings.model) o.selected = true;
     sel.appendChild(o);
   }
@@ -978,11 +984,11 @@ async function loadModels(report) {
       display: m.displayName || String(m.name || '').replace(/^models\//, ''),
       description: m.description || ''
     }))
-    .filter(m => m.name && !/embedding|aqa|imagen|veo|tts|native-audio|live/i.test(m.name));
+    .filter(m => isTextModel(m.name));
 
   state.settings.models = models;
   if (!models.length) {
-    if (report) setStatus('bad', 'Google returned no models that support generateContent for this key. The key may have no Gemini API access. Raw reply: ' + JSON.stringify(data).slice(0, 400));
+    if (report) setStatus('bad', 'This key lists no model that can hold a text conversation. The image, speech, live and computer-use models on the key are not usable here. Raw reply: ' + JSON.stringify(data).slice(0, 400));
     renderModelSelect();
     saveAll();
     return false;
@@ -1154,6 +1160,14 @@ function scoreModel(n) {
    large" and hands back a skeleton with the names missing. */
 function isLiteModel(name) { return /-flash-lite$/.test(String(name || '')); }
 
+/* generateContent-capable is not the same as able to hold a text conversation.
+   Google lists image, speech, audio, live and computer-use models on the same
+   endpoint, and "Nano Banana Pro" reads like the best model in the list when it
+   is an image generator. They are not offered. */
+const NOT_TEXT_MODEL = /image|imagen|tts|audio|embed|aqa|live|computer[-_]?use|nano[-_]?banana|veo|deep[-_]?research/i;
+
+function isTextModel(name) { return !!name && !NOT_TEXT_MODEL.test(String(name)); }
+
 function modelVersion(name) {
   return parseFloat((String(name).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
 }
@@ -1162,7 +1176,7 @@ function modelVersion(name) {
    gemini-3.1-flash-lite is newer than gemini-2.5-pro and much weaker, and
    picking by version number is what answered a whole file with a skeleton. */
 function strongestModel(models) {
-  const names = (models || []).map(m => (typeof m === 'string' ? m : (m && m.name))).filter(Boolean);
+  const names = (models || []).map(m => (typeof m === 'string' ? m : (m && m.name))).filter(Boolean).filter(isTextModel);
   if (!names.length) return '';
   const stable = names.filter(n => !/preview|exp|thinking|tts|image|audio|live|latest/.test(n));
   const pool = stable.length ? stable : names;
@@ -1179,7 +1193,7 @@ function strongestModel(models) {
 /* The model the key returned first, then the best of the rest. A conversion
    gets its own order: the strongest model first, and no lite model at all. */
 function candidateModels(forConversion) {
-  const listed = (state.settings.models || []).map(m => m.name).filter(Boolean);
+  const listed = (state.settings.models || []).map(m => m.name).filter(Boolean).filter(isTextModel);
   const risky = /preview|exp|thinking|tts|image|audio|live|latest/;
   const ver = n => parseFloat((String(n).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
   const out = [];
