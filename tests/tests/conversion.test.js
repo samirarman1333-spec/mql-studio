@@ -22,7 +22,7 @@ const policySource = (polStart > 0 && polEnd > polStart) ? app.slice(polStart, p
 
 const stubs = 'let usedModel = "gemini-test"; function modelLabel(){return usedModel;} ' +
   'function userError(m, a){ const e = new Error(m); e.userError = true; e.arabic = a || ""; return e; } ';
-const factory = new Function(stubs + policySource + moduleSource + '\nreturn {isLiteModel, strongestModel, modelVersion, mechanicalAudit, auditReport, detectConversion, planConversion, splitAtFunctionBoundaries, declaredNames, completenessReport, extractCode, stripCode, finishConversion, lineCount, CONVERSION_CHUNK_CHARS, partPrompt, conversionContract, partRules, stripForBraces};');
+const factory = new Function(stubs + policySource + moduleSource + '\nreturn {isLiteModel, strongestModel, modelVersion, inventedMembers, inventedReport, mechanicalAudit, auditReport, detectConversion, planConversion, splitAtFunctionBoundaries, declaredNames, completenessReport, extractCode, stripCode, finishConversion, lineCount, CONVERSION_CHUNK_CHARS, partPrompt, conversionContract, partRules, stripForBraces};');
 const M = factory();
 
 let failures = 0;
@@ -134,6 +134,17 @@ ok('it finds OrderSend and MarketInfo in this file', audit.some(a => /MarketInfo
 const auditText = M.auditReport(ea, ea);
 ok('the report says nothing was rewritten by a rule', /No line was rewritten by a rule/.test(auditText));
 ok('the report is empty when the source has no MQL4 constructs', M.auditReport('int OnTick(){}', 'int OnTick(){}') === '');
+
+console.log('\ninvented members');
+const srcProbe = 'void OnInit()\n{\n   ArmanOrderResult result;\n   ArmanOrderMarket(ARMAN_DIR_LONG, 0.1, _Symbol, 1, "x", 0.0, 0.0, result);\n   if(!result.ok) Print(result.retcode);\n}\n';
+const goodOut = srcProbe.replace('void OnInit()', 'void OnInit()');
+ok('a faithful conversion invents nothing', M.inventedMembers(srcProbe, goodOut).length === 0, JSON.stringify(M.inventedMembers(srcProbe, goodOut)));
+const badOut = srcProbe.replace('Print(result.retcode)', 'Print(result.retcode, result.order, result.price)');
+const bad = M.inventedMembers(srcProbe, badOut);
+ok('a member the source never wrote is caught', bad.length === 2 && bad[0].name === 'result.order', JSON.stringify(bad));
+ok('the report names the field and the line', /result\.order \(line \d+\)/.test(M.inventedReport(srcProbe, badOut)));
+ok('nothing is reported when there is nothing to report', M.inventedReport(srcProbe, goodOut) === '');
+ok('a member on a non-Arman variable is left alone', M.inventedMembers(srcProbe, srcProbe + '\nvoid X(){ MqlTradeRequest req; Print(req.action); }\n').length === 0);
 
 console.log('\nassembly');
 const fakeAnswers = plan.parts.map(p => '```mql5\n' + p.text + '\n```\n');
