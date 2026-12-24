@@ -1175,36 +1175,42 @@ function modelVersion(name) {
 /* The biggest model the key offers. A Pro beats a newer Flash or Flash-Lite:
    gemini-3.1-flash-lite is newer than gemini-2.5-pro and much weaker, and
    picking by version number is what answered a whole file with a skeleton. */
-function strongestModel(models) {
+/* Every model the key offers that can hold a text conversation, strongest
+   first: Pro, then Flash, then the rest, newest version first inside each
+   family, and a lite model only when there is nothing else at all. */
+function rankedTextModels(models) {
   const names = (models || []).map(m => (typeof m === 'string' ? m : (m && m.name))).filter(Boolean).filter(isTextModel);
-  if (!names.length) return '';
+  if (!names.length) return [];
   const stable = names.filter(n => !/preview|exp|thinking|tts|image|audio|live|latest/.test(n));
   const pool = stable.length ? stable : names;
   const byVersion = (a, b) => modelVersion(b) - modelVersion(a);
   const pro = pool.filter(n => /-pro$/.test(n)).sort(byVersion);
-  if (pro.length) return pro[0];
   const flash = pool.filter(n => /-flash$/.test(n)).sort(byVersion);
-  if (flash.length) return flash[0];
-  const rest = pool.filter(n => !isLiteModel(n)).sort(byVersion);
-  if (rest.length) return rest[0];
-  return pool.slice().sort(byVersion)[0] || '';
+  const rest = pool.filter(n => pro.indexOf(n) < 0 && flash.indexOf(n) < 0 && !isLiteModel(n)).sort(byVersion);
+  const out = pro.concat(flash, rest);
+  if (out.length) return out;
+  return pool.slice().sort(byVersion);
+}
+
+function strongestModel(models) {
+  const ranked = rankedTextModels(models);
+  return ranked.length ? ranked[0] : '';
 }
 
 /* The model the key returned first, then the best of the rest. A conversion
    gets its own order: the strongest model first, and no lite model at all. */
 function candidateModels(forConversion) {
-  const listed = (state.settings.models || []).map(m => m.name).filter(Boolean).filter(isTextModel);
+  const listed = (state.settings.models || []).map(m => m.name).filter(Boolean).filter(isTextModel).filter(n => !retiredModels[n]);
   const risky = /preview|exp|thinking|tts|image|audio|live|latest/;
   const ver = n => parseFloat((String(n).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
   const out = [];
   if (forConversion) {
-    /* Only Pro models, best first. A conversion never falls back to a flash or
-       a lite model: that is the failure this whole path exists to stop. */
-    const stable = listed.filter(n => !/preview|exp|thinking|tts|image|audio|live|latest/.test(n));
-    const pro = stable.filter(n => /-pro$/.test(n)).sort((a, b) => modelVersion(b) - modelVersion(a));
-    if (pro.length) return pro.slice(0, 2);
-    const best = strongestModel(listed);
-    return best ? [best] : [];
+    /* The strongest non-lite text models the key has, best first. Pro is the
+       first preference, not a requirement: a new key can have 2.5 Pro closed to
+       it ("no longer available to new users"), and a full Flash holds a whole
+       file where a lite one answers with a skeleton. A lite model is the only
+       thing ruled out. */
+    return rankedTextModels(listed).filter(n => !isLiteModel(n)).slice(0, 3);
   }
   if (state.settings.model) out.push(state.settings.model);
   const lite = listed
@@ -1478,6 +1484,22 @@ async function callGemini(conv, onDelta, opts) {
       } catch (err) {
         lastErr = err;
         onDelta('');
+        /* A retired model is not a transient error: drop it for the session and
+           move to the next strongest instead of failing the same way on every
+           part of a chunked conversion. */
+        if (isRetiredModelError(err)) {
+          retireModel(model, err);
+          const rest = models.filter(function (n) { return tried.indexOf(n) < 0; });
+          const apiSays = err.apiMessage ? ' Google: ' + err.apiMessage : '';
+          if (!rest.length) {
+            throw userError('Every model this key offers for this job is retired: "' + model + '" is closed to new keys.' + apiSays + ' Nothing was converted. Open Settings, refresh the model list, and pick a model your key can call.',
+              'كل موديل بيوفره المفتاح ده للشغل ده اتقفل: "' + model + '" مش متاح للمفاتيح الجديدة.' + apiSays + ' مفيش حاجة اتحولت. افتح الإعدادات وحدّث قائمة الموديلات واختار موديل مفتاحك بيشغله.');
+          }
+          setSendStatus('warn',
+            'Google says "' + model + '" is retired for this key.' + apiSays + ' Moving to "' + rest[0] + '" and not asking for it again.',
+            'جوجل بيقول إن "' + model + '" اتقفل للمفتاح ده.' + apiSays + ' هحوّل على "' + rest[0] + '" ومش هطلبه تاني.');
+          break;
+        }
         /* A conversion waits for the quota on the same model. Sending it to a
            weaker model is what produced the skeleton in the first place. */
         if (opts.forConversion && isRateLimited(err)) {
@@ -1495,8 +1517,8 @@ async function callGemini(conv, onDelta, opts) {
         const switchable = isSwitchable(err);
         const remaining = models.filter(function (n) { return tried.indexOf(n) < 0; });
         if (opts.forConversion && !remaining.length && (err.httpStatus === 404 || err.httpStatus === 400)) {
-          throw userError('A conversion needs a Pro model, and "' + model + '" is not callable on this key: ' + (err.apiMessage || err.message) + '. Nothing was converted. Pick a model your key can use, or check the key in Google AI Studio.',
-            'التحويل محتاج موديل Pro، و"' + model + '" مش متاح للمفتاح ده: ' + (err.apiMessage || err.message) + '. مفيش حاجة اتحولت. اختار موديل مفتاحك بيشغله، أو راجع المفتاح في Google AI Studio.');
+          throw userError('A conversion needs a model that can hold the whole file, and none of the ones this key offers could be called: "' + model + '" answered ' + (err.apiMessage || err.message) + '. Nothing was converted, and no lite model was used in its place.',
+            'التحويل محتاج موديل يقدر يشيل الملف كله، ومفيش موديل من اللي المفتاح بيوفره اشتغل: "' + model + '" رد ' + (err.apiMessage || err.message) + '. مفيش حاجة اتحولت، ومفيش موديل خفيف استخدم بداله.');
         }
         if (!switchable || !remaining.length) {
           if (switchable && remaining.length) {
@@ -1535,6 +1557,22 @@ const CONVERSION_CHUNK_CHARS = 20000;
 /* Pro is slower and has tighter free-tier limits, so a rate-limited conversion
    waits and asks the same model again instead of dropping to a weaker one. */
 const CONVERSION_RATE_WAITS = [20000, 45000, 90000];
+
+/* Google retires a model for new keys with a plain message: "models/x is no
+   longer available to new users". Retrying that on every part of a chunked
+   conversion wastes the whole run, so it is remembered for the session. */
+const retiredModels = {};
+
+function isRetiredModelError(err) {
+  if (!err) return false;
+  const blob = String(err.apiMessage || '') + ' ' + String(err.message || '') + ' ' + String(err.raw || '');
+  return /no longer available to new users|not available to new users|has been retired|is retired|no longer supported|has been deprecated/i.test(blob);
+}
+
+function retireModel(name, err) {
+  if (!name) return;
+  retiredModels[name] = (err && err.apiMessage) ? err.apiMessage : 'retired';
+}
 
 function sleep(ms) {
   return new Promise(function (resolve) { setTimeout(resolve, ms); });
