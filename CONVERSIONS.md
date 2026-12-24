@@ -67,7 +67,36 @@ helper. It does not catch: a body translated wrongly, a wrong argument order, a
 lost edge case. It is a coverage check on names, not a proof of equivalence. Only
 MetaEditor and a Strategy Tester run on his machine can speak to behaviour.
 
-## 6. Invented struct members are named before he compiles
+## 6. The struct members are in the prompt, because the signatures were not enough
+
+The signature block lists functions. It does not list the members of the structs
+those functions fill, so a model that knows `ArmanOrderResult` is a type guesses
+what is inside it. It guessed with `MqlTradeResult`'s names - `order`, `deal`,
+`retcode`, `comment`, `volume`, `price` - and wrote `result.order`, which is
+`undeclared identifier order` at compile time. Close enough to look right,
+different enough to fail.
+
+So `ARMAN_MQL5_ORDERS` in `app.js` now carries, read out of the shipped
+`MQL5/Include/Arman/ArmanOrders.mqh`:
+
+- the nine members of `ArmanOrderResult` and nothing else: `ok`, `status`,
+  `retcode`, `orderTicket`, `dealTicket`, `positionTicket`, `volume`, `price`,
+  `comment`;
+- the rule that a member not in that list does not exist and must never be
+  invented;
+- which ticket is which. An order ticket is the request, a position ticket is the
+  open position it became. Position work - modify, close, magic or comment
+  lookup, reconciliation - uses `positionTicket`; work on the order itself uses
+  `orderTicket`. MQL4's `OrderTicket()` on a selected order does not map to one
+  field; it depends on what the next line does with it;
+- the MQL5 order functions with their real signatures, and the ticket type change
+  from `int` on the MQL4 side to `long` on the MQL5 side.
+
+Still unknown, and stated as unknown in the prompt so the model names what it
+needs instead of inventing it: the members of `ArmanEASettings` and
+`ArmanRiskSettings`, which live in `ArmanTypes.mqh`.
+
+## 7. Invented struct members are named before he compiles
 
 A signature block lists functions, not the members of the structs they take. So the
 model knows `ArmanOrderResult` is a type and guesses what is inside it, and writes
@@ -84,13 +113,13 @@ Two guards:
   keeps the ones whose variable is declared as an Arman type in the source or the
   answer, and reports any member the source never writes, with its line number.
 
-It catches the guess; it cannot know the real member list. That is why the struct
-definitions belong in the signature block next to the functions, and until they are
-there the report says so and asks for the struct. It also lists a legitimately new
-field, because it compares against the source rather than a header; the wording
-says "check these", not "these are wrong".
+The check runs on two tests, and they are not the same strength. A member the
+shipped header does not have is a certain error, and the report says so in those
+words. A member the source never writes but the header does have is a guess, and
+the report lists it to check. It cannot know the members of a struct we do not
+have; for those it only has the source comparison.
 
-## 7. The mechanical audit lists, it does not rewrite
+## 8. The mechanical audit lists, it does not rewrite
 
 `auditReport` finds every MQL4-only construct in the source (MarketInfo, OrderSend,
 OrderSelect, the indicator calls, iTime/iClose, Bid/Ask, Point/Digits, the old
