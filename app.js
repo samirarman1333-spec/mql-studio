@@ -900,7 +900,9 @@ function renderModelSelect() {
   for (const m of sorted) {
     const o = document.createElement('option');
     o.value = m.name;
-    o.textContent = (m.display || m.name) + (m.name === recommended ? '  (recommended)' : '') + (isLiteModel(m.name) ? '  (chat only)' : '') + '  ·  ' + m.name;
+    const tag = m.name !== recommended ? ''
+      : isLiteModel(m.name) ? '  (the only model on this key, chat only)' : '  (recommended)';
+    o.textContent = (m.display || m.name) + tag + (isLiteModel(m.name) && m.name !== recommended ? '  (chat only)' : '') + '  ·  ' + m.name;
     if (m.name === state.settings.model) o.selected = true;
     sel.appendChild(o);
   }
@@ -913,13 +915,15 @@ function renderModelSelect() {
 
 function pickDefault(models, current) {
   if (current && models.some(m => m.name === current)) return current;
+  /* The default is the strongest model the key offers, not the newest lite one.
+     A key that carries a Pro must never open on a lite model: that is the model
+     that answered a whole file with a skeleton, and calling it "recommended"
+     pointed him straight at it. */
+  const best = strongestModel(models);
+  if (best) return best;
   const verOf = n => parseFloat((String(n).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
   const risky = /preview|exp|thinking|tts|image|audio|live|latest/;
   const newestOf = list => list.slice().sort((a, b) => verOf(b.name) - verOf(a.name) || a.name.localeCompare(b.name))[0];
-  const lite = models.filter(m => /-flash-lite$/.test(m.name) && !risky.test(m.name));
-  if (lite.length) return newestOf(lite).name;
-  const flash = models.filter(m => /-flash$/.test(m.name) && !risky.test(m.name));
-  if (flash.length) return newestOf(flash).name;
   const anySafe = models.filter(m => !risky.test(m.name));
   if (anySafe.length) return newestOf(anySafe).name;
   const score = n => {
@@ -988,7 +992,7 @@ async function loadModels(report) {
   renderModelSelect();
   refreshUi();
   if (report) {
-    setStatus('ok', 'Key accepted. ' + models.length + ' models available; using ' + state.settings.model + ' because it is the most widely available flash model on your key. You can change it in the dropdown above.');
+    setStatus('ok', 'Key accepted. ' + models.length + ' models available; using ' + state.settings.model + ' because it is the strongest model your key offers for code. You can change it in the dropdown above.');
   }
   return true;
 }
@@ -1444,12 +1448,17 @@ async function callGemini(conv, onDelta, opts) {
       try {
         const text = await withTransport(model, contents, onDelta, opts);
         usedModel = model;
-        setSendStatus('ok', 'Answer received from ' + model + '.', 'وصل الرد من ' + model + '.');
-        if (!opts.forConversion && state.settings.model !== model) {
-          state.settings.model = model;
-          saveAll();
-          renderModelSelect();
-          refreshUi();
+        /* A model that answered is not automatically his model. Adopting the
+           fallback here is what made his choice "revert": one failed request on
+           the model he picked and the next one became the default, silently. */
+        if (opts.forConversion) {
+          setSendStatus('ok', 'Answer received from ' + model + ' (conversion).', 'وصل الرد من ' + model + ' (تحويل).');
+        } else if (state.settings.model === model) {
+          setSendStatus('ok', 'Answer received from ' + model + '.', 'وصل الرد من ' + model + '.');
+        } else {
+          setSendStatus('warn',
+            'The answer came from "' + model + '", not from the model you chose, "' + state.settings.model + '", because that one did not work for this order. Your choice is unchanged.',
+            'الرد وصل من "' + model + '" مش من الموديل اللي انت اخترته "' + state.settings.model + '"، لأن ده ماشتغلش مع الطلب. اختيارك زي ما هو.');
         }
         return text;
       } catch (err) {
@@ -1471,6 +1480,10 @@ async function callGemini(conv, onDelta, opts) {
         }
         const switchable = isSwitchable(err);
         const remaining = models.filter(function (n) { return tried.indexOf(n) < 0; });
+        if (opts.forConversion && !remaining.length && (err.httpStatus === 404 || err.httpStatus === 400)) {
+          throw userError('A conversion needs a Pro model, and "' + model + '" is not callable on this key: ' + (err.apiMessage || err.message) + '. Nothing was converted. Pick a model your key can use, or check the key in Google AI Studio.',
+            'التحويل محتاج موديل Pro، و"' + model + '" مش متاح للمفتاح ده: ' + (err.apiMessage || err.message) + '. مفيش حاجة اتحولت. اختار موديل مفتاحك بيشغله، أو راجع المفتاح في Google AI Studio.');
+        }
         if (!switchable || !remaining.length) {
           if (switchable && remaining.length) {
             err.nextModel = remaining[0];
