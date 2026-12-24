@@ -7,12 +7,22 @@ for that one kind of order.
 
 ## 1. The model is chosen for the job, not from the dropdown
 
-A conversion never runs on a lite model. `candidateModels(forConversion)` returns
-Pro models only, best version first, and a Pro beats a newer Flash or Flash-Lite.
-This is not hypothetical: his key carries `gemini-3.5-flash-lite`, which is newer
-than `gemini-2.5-pro` and much weaker, and a version-number rule picks the lite one
-every time. Ranking by family first (Pro, then Flash, then the rest) is what keeps
-a conversion on a model that can hold the file.
+A conversion runs on the strongest non-lite text model the key can actually call.
+`rankedTextModels` orders them Pro first, then Flash, then the rest, newest version
+first inside each family; `candidateModels(forConversion)` takes the top three and
+never a lite one.
+
+Pro is the first preference, not a requirement, and that changed after a real run.
+Google answered every part of his conversion with: "This model
+models/gemini-2.5-pro is no longer available to new users. Please update your code
+to use models/gemini-3.8-flash." A new key can have 2.5 Pro closed to it, so a
+Pro-only rule is a hard failure on every conversion that key ever attempts. A full
+Flash holds a whole file; a lite one answers with a skeleton. Lite is the only
+thing ruled out.
+
+A model retired for the key is remembered for the session and never asked again:
+the run moves to the next strongest and names the one that was closed, instead of
+failing the same way on all four parts.
 
 The dropdown labels a lite model "(chat only)", the status line names the model the
 conversion runs on, and the saved chat default is not changed by a conversion.
@@ -55,6 +65,14 @@ Rules that make the split safe:
 
 The unit test asserts the parts joined back with a newline are the source,
 character for character.
+
+### What that looked like in practice
+
+His first real conversion came back in four parts, every part failed on the retired
+model, and nothing was saved: no partial file, no hole spliced into the middle, no
+half-converted answer presented as done. The chunking and the refusal to keep an
+incomplete file did their job before the model rule was right, which is the whole
+reason to have both.
 
 ## 5. What the completeness check catches, and what it does not
 
